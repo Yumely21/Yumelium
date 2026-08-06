@@ -4159,6 +4159,40 @@ public final class IrisPipeline {
      * shader bypasses entirely, so without this uniform entities never flashed red under shaders — and a reset of
      * {@code currentRenderedItemId} (the RenderItem hook below re-sets it for each item model the entity carries).
      */
+    /**
+     * Brackets an ENTITY sub-draw that must render fixed-function (program 0) — the entity-pass twin of
+     * {@link #isStencilMirrorTesr}'s TESR bracket. {@code true} = the caller must call
+     * {@link #endEntityFixedFunction()} when the draw returns.
+     *
+     * <p>Its one user today is the Betweenlands weedwood rowboat's multipass draw: {@code renderWaterMask} builds a
+     * DEPTH-ONLY occluder ({@code disableTexture2D} + {@code colorMask(false×4)} + a POSITION-only quad list) that
+     * keeps the translucent water plane out of the hull interior. Under a bound {@code gbuffers_entities} the
+     * texture-off switch is ignored and the fragment samples unit 0 at the UNDEFINED leftover texcoord attribute;
+     * with the compatibility profile's alpha test still at GREATER/0.1 (vanilla enters renderEntities that way), an
+     * alpha-0 texel there kills the whole mask — no depth write, so water renders across the inside of the boat.
+     * Exactly the {@code RenderBeamOrigin} mechanism (bc4fcf6), and the same remedy. The boat's multipass draws ONLY
+     * the mask, so program 0 over the whole call is exact vanilla semantics.</p>
+     */
+    public boolean beginEntityFixedFunction(Entity entity) {
+        if (!this.entitiesActive || entity == null
+                || !"thebetweenlands.common.entity.rowboat.EntityWeedwoodRowboat".equals(entity.getClass().getName())) {
+            return false; // matched by class NAME — no Betweenlands class is loaded (classloader invariant)
+        }
+        GlslProgram.unuse();
+        this.activeEntityProgram = null; // the next onEntityRender re-binds with full uniform/sampler setup
+        if (this.targets != null) {
+            this.targets.beginFixedFunctionDrawBuffer();
+        }
+        return true;
+    }
+
+    /** Closes {@link #beginEntityFixedFunction}. */
+    public void endEntityFixedFunction() {
+        if (this.targets != null) {
+            this.targets.restoreActiveDrawBuffers();
+        }
+    }
+
     public void onEntityRender(Entity entity) {
         if (!this.entitiesActive || this.entitiesProgram == null) {
             return;

@@ -45,12 +45,25 @@ public class MixinRenderManagerIris {
     private void yumelium$multipassUniforms(Entity entityIn, float partialTicks, CallbackInfo ci) {
         // DIAG first, so it captures the program state the multipass block NATURALLY has (before our re-bind).
         com.yumelium.yumelium.client.entity.ProceduralGeometryCache.diagMultipass(entityIn);
-        IrisPipeline.instance().onEntityRender(entityIn);
+        // Depth-only fixed-function multipass draws (the BL rowboat's water mask) must NOT run under the entities
+        // program — it ignores disableTexture2D and the alpha test then kills the mask. See beginEntityFixedFunction.
+        this.yumelium$multipassFixedFn = IrisPipeline.instance().beginEntityFixedFunction(entityIn);
+        if (!this.yumelium$multipassFixedFn) {
+            IrisPipeline.instance().onEntityRender(entityIn);
+        }
         com.yumelium.yumelium.client.entity.ProceduralGeometryCache.pushCurrentEntity(entityIn);
     }
 
     @Inject(method = "renderMultipass(Lnet/minecraft/entity/Entity;F)V", at = @At("RETURN"), require = 1)
     private void yumelium$multipassUniformsEnd(Entity entityIn, float partialTicks, CallbackInfo ci) {
+        if (this.yumelium$multipassFixedFn) {
+            this.yumelium$multipassFixedFn = false;
+            IrisPipeline.instance().endEntityFixedFunction();
+        }
         com.yumelium.yumelium.client.entity.ProceduralGeometryCache.popCurrentEntity();
     }
+
+    /** Set for the duration of a fixed-function multipass draw (see {@link #yumelium$multipassUniforms}). */
+    @org.spongepowered.asm.mixin.Unique
+    private boolean yumelium$multipassFixedFn;
 }

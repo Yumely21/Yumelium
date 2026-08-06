@@ -68,6 +68,9 @@ public abstract class MixinRenderGlobal {
     @Shadow
     protected abstract boolean isOutlineActive(Entity entityIn, Entity viewer, ICamera camera);
 
+    @Shadow
+    protected abstract boolean isRenderEntityOutlines();
+
     @Unique
     private SodiumWorldRenderer sodium$renderer;
 
@@ -218,7 +221,10 @@ public abstract class MixinRenderGlobal {
                 ++this.countEntitiesRendered;
                 this.renderManager.renderEntityStatic(entity, partialTicks, false);
 
-                if (this.isOutlineActive(entity, renderViewEntity, camera)) {
+                // Outline list only when vanilla's outline block will actually run (see
+                // yumelium$suppressEntityOutlines): with the pipeline on it is suppressed, and the glow visual comes
+                // from the pack's own gbuffers_entities_glowing swap instead.
+                if (!yumelium$outlinesSuppressed() && this.isOutlineActive(entity, renderViewEntity, camera)) {
                     outlineEntityList.add(entity);
                 }
 
@@ -237,6 +243,42 @@ public abstract class MixinRenderGlobal {
             // the boss rendered fixed-function into the pipeline and vanished from the shaded image. The pass now
             // ends at the head of sodium$renderTileEntities, which vanilla reaches right after the multipass block.
         }
+    }
+
+    /**
+     * True while OUR pipeline owns the frame's framebuffers — vanilla's entity-outline (glowing) pass must not run.
+     */
+    @Unique
+    private static boolean yumelium$outlinesSuppressed() {
+        IrisPipeline pipeline = IrisPipeline.instance();
+        return pipeline.isEnabled() && pipeline.isCapturingWorld();
+    }
+
+    /**
+     * Suppresses vanilla's entity-outline (glowing) block while the shader pipeline owns the frame — the same policy
+     * real Iris uses, and the visual is already covered: {@code IrisPipeline.onEntityRender} swaps a glowing entity
+     * onto the pack's {@code gbuffers_entities_glowing} program.
+     *
+     * <p>WHY IT MUST BE SUPPRESSED (2026-08-06 audit, confirmed): vanilla's block runs INSIDE {@code renderEntities},
+     * between our two injection points, and ends with {@code mc.getFramebuffer().bindFramebuffer(false)} —
+     * unconditionally, in BOTH the draw branch and the one-frame {@code entityOutlinesRendered} latch branch. That
+     * rebinds MC's framebuffer in the middle of our world pass, and NOTHING rebinds ours afterwards: every later
+     * call (endTerrainTargets, the water pass's beginTargets, beginHand's beginTargets + attachSceneDepth) issues its
+     * attach/draw-buffer calls against whatever FBO is bound. So TESRs, translucent terrain and the hand divert out
+     * of the G-buffer, and — worse — beginTargets SPLICES our colortex/depth textures onto MC's framebuffer object,
+     * which stays corrupted until that Framebuffer is recreated (a window resize). Reachable in any dimension via the
+     * vanilla Glowing effect / spectral arrows, and in the Betweenlands via fish-sight anadia, whose
+     * {@code WorldRenderHandler.AmphibiousGlowRenderPost} deliberately leaves {@code isGlowing()} true after the draw.
+     *
+     * <p>Shaders off → the redirect returns vanilla's own answer, so the outline pass behaves exactly as stock.</p>
+     */
+    @Redirect(
+            method = "renderEntities",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/RenderGlobal;isRenderEntityOutlines()Z"),
+            require = 1
+    )
+    private boolean yumelium$suppressEntityOutlines(RenderGlobal self) {
+        return !yumelium$outlinesSuppressed() && this.isRenderEntityOutlines();
     }
 
     /**
