@@ -6,6 +6,7 @@ import net.minecraft.client.renderer.RenderGlobal;
 import net.minecraft.client.renderer.Tessellator;
 import net.minecraft.entity.Entity;
 import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.WorldProvider;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -53,6 +54,29 @@ public abstract class MixinRenderGlobalYumeliumPlus {
             return 0.0F;
         }
         return world.getStarBrightness(partialTicks);
+    }
+
+    // --- Sunrise/sunset glow (the coloured fan drawn before the sun) --------------------------------------------------
+    /**
+     * The dawn/dusk horizon glow is the SUN's atmospheric halo, so it belongs to this toggle: leaving an orange
+     * flare tracking an invisible sun was the visible half-measure this option shipped with.
+     *
+     * <p>Returning {@code null} takes vanilla's OWN no-glow branch — {@code renderSky} guards the entire block with
+     * {@code if (afloat != null)}, so the draw and every piece of GL state around it (disableTexture2D, shadeModel,
+     * the matrix push/pop) are skipped exactly as they are in a dimension whose provider returns no colours. That is
+     * strictly safer than swallowing the {@code Tessellator.draw}, which would leave that state behind.</p>
+     *
+     * <p>Of {@code renderSky}'s four {@code Tessellator.draw} sites this is the third and last celestial one; the
+     * fourth (a ±1.0 POSITION_COLOR quad near the end) is the below-horizon void plane and is deliberately left
+     * alone — it is not a sun element and belongs to the whole-sky toggle.</p>
+     */
+    @Redirect(method = PUBLIC_RENDER_SKY, require = 1, at = @At(value = "INVOKE",
+            target = "Lnet/minecraft/world/WorldProvider;calcSunriseSunsetColors(FF)[F"))
+    private float[] yumelium$sunriseGlow(WorldProvider provider, float celestialAngle, float partialTicks) {
+        if (!SodiumClientMod.options().yumeliumPlus.renderSunMoon) {
+            return null;
+        }
+        return provider.calcSunriseSunsetColors(celestialAngle, partialTicks);
     }
 
     // --- Sun (the Tessellator.draw between the SUN and MOON texture binds) --------------------------------------------
