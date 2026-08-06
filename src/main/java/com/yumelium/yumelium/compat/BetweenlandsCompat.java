@@ -174,6 +174,15 @@ public final class BetweenlandsCompat {
             }
             boolean drew = false;
             try {
+                // Alpha takes GL_MAX while the mask draws (user request 2026-08-06, multi-cloud strength): the
+                // batch's own alpha factors (ONE, ZERO) make the mask "last quad wins", so a weak sprite-EDGE texel
+                // drawn last DILUTES a stronger cloud under it — with MAX each pixel keeps its strongest visible
+                // gas instead. Single clouds unchanged (MAX of one value), RGB blending unchanged (separate), and
+                // GL_MIN/GL_MAX ignore blend factors per spec, so the batch's factor calls stay inert on alpha.
+                // Safe to set OUTSIDE the batch bracket: renderBatchType only ever touches the blend FUNC, never
+                // the EQUATION, and GlStateManager has no equation cache to desync. Restored in the finally.
+                org.lwjgl.opengl.GL20C.glBlendEquationSeparate(
+                        org.lwjgl.opengl.GL14C.GL_FUNC_ADD, org.lwjgl.opengl.GL14C.GL_MAX);
                 // The batch's own texture is null = "use bound" — BL's WorldRenderHandler binds gas_cloud.png here too.
                 GlStateManager.setActiveTexture(OpenGlHelper.defaultTexUnit);
                 mc.getTextureManager().bindTexture(this.gasCloudTexture);
@@ -210,6 +219,8 @@ public final class BetweenlandsCompat {
                     throw inner; // the outer catch latches hazeBroken + logs
                 }
             } finally {
+                org.lwjgl.opengl.GL20C.glBlendEquationSeparate(
+                        org.lwjgl.opengl.GL14C.GL_FUNC_ADD, org.lwjgl.opengl.GL14C.GL_FUNC_ADD);
                 pipeline.blHazeMaskEnd(drew);
             }
         } catch (Throwable t) {
