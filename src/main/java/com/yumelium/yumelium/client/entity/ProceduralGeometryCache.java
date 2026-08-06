@@ -55,6 +55,8 @@ public final class ProceduralGeometryCache {
 
     /** Entries idle longer than this are evicted (entity died / left view). */
     private static final long IDLE_EVICT_MS = 5000L;
+    /** How often the idle sweep may run (wall clock — see {@link #onClientTick}). */
+    private static final long SWEEP_INTERVAL_MS = 3000L;
 
     private static final class Entry {
         int vbo;
@@ -88,6 +90,7 @@ public final class ProceduralGeometryCache {
     private final WorldVertexBufferUploader uploader = new WorldVertexBufferUploader();
 
     private int frame;
+    private long lastSweepMs;
     private Entry capturing;
 
     // --- current-entity tracking (fed by MixinRenderManagerIris around renderEntityStatic; a stack because
@@ -443,10 +446,17 @@ public final class ProceduralGeometryCache {
 
     @SubscribeEvent
     public void onClientTick(TickEvent.ClientTickEvent event) {
-        if (event.phase != TickEvent.Phase.END || (this.frame & 0x3F) != 0 || this.entries.isEmpty()) {
+        if (event.phase != TickEvent.Phase.END || this.entries.isEmpty()) {
             return;
         }
+        // Rate-limited on the CLOCK, not on the render-frame counter: this handler runs on the 20 Hz client tick, so
+        // an `(frame & 0x3F) == 0` test only fires when a tick happens to land exactly on a multiple-of-64 frame —
+        // a coin flip that gets rarer the higher the framerate (2026-08-06 audit).
         long now = System.currentTimeMillis();
+        if (now - this.lastSweepMs < SWEEP_INTERVAL_MS) {
+            return;
+        }
+        this.lastSweepMs = now;
         Iterator<Map.Entry<Integer, Entry>> it = this.entries.entrySet().iterator();
         while (it.hasNext()) {
             Entry e = it.next().getValue();

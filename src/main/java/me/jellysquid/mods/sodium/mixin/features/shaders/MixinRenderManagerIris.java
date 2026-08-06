@@ -17,7 +17,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(RenderManager.class)
 public class MixinRenderManagerIris {
-    @Inject(method = "renderEntityStatic(Lnet/minecraft/entity/Entity;FZ)V", at = @At("HEAD"))
+    @Inject(method = "renderEntityStatic(Lnet/minecraft/entity/Entity;FZ)V", at = @At("HEAD"), require = 1)
     private void yumelium$perEntityUniforms(Entity entityIn, float partialTicks, boolean debug, CallbackInfo ci) {
         IrisPipeline.instance().onEntityRender(entityIn);
         // Current-entity tracking for the procedural geometry cache: renderEntityStatic is the funnel BOTH passes use

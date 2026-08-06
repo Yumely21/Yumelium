@@ -560,16 +560,20 @@ public final class RenderTargets {
         GL20C.glDrawBuffers(new int[]{GL30C.GL_COLOR_ATTACHMENT0});
 
         // Betweenlands heat-haze mask target (see the field note). Same RGBA8 / DEPTH24_STENCIL8 formats as the scene
-        // pair so the per-frame scene-depth snapshot can be a glCopyImageSubData (format compatibility rule).
-        this.blHazeTex = newColorTexture(w, h, GL11C.GL_RGBA8);
-        this.blHazeDepthTex = newSceneDepthTexture(w, h);
-        this.blHazeFbo = GL30C.glGenFramebuffers();
-        GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, this.blHazeFbo);
-        GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT0,
-                GL11.GL_TEXTURE_2D, this.blHazeTex, 0);
-        GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_STENCIL_ATTACHMENT,
-                GL11.GL_TEXTURE_2D, this.blHazeDepthTex, 0);
-        GL20C.glDrawBuffers(new int[]{GL30C.GL_COLOR_ATTACHMENT0});
+        // pair so the per-frame scene-depth snapshot can be a glCopyImageSubData (format compatibility rule). Two
+        // screen-size textures, so they are only allocated when the mod that feeds them is present — without them
+        // beginBlHazeMask returns false and the warp pass never arms (mod set is fixed at launch).
+        if (net.minecraftforge.fml.common.Loader.isModLoaded("thebetweenlands")) {
+            this.blHazeTex = newColorTexture(w, h, GL11C.GL_RGBA8);
+            this.blHazeDepthTex = newSceneDepthTexture(w, h);
+            this.blHazeFbo = GL30C.glGenFramebuffers();
+            GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, this.blHazeFbo);
+            GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT0,
+                    GL11.GL_TEXTURE_2D, this.blHazeTex, 0);
+            GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_STENCIL_ATTACHMENT,
+                    GL11.GL_TEXTURE_2D, this.blHazeDepthTex, 0);
+            GL20C.glDrawBuffers(new int[]{GL30C.GL_COLOR_ATTACHMENT0});
+        }
 
         this.fbo = GL30C.glGenFramebuffers();
         GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, this.fbo);
@@ -2066,7 +2070,10 @@ public final class RenderTargets {
 
     public void bindWorldFramebufferNoClear() {
         GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, this.fbo);
-        GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_ATTACHMENT,
+        // DEPTH_STENCIL, like every other world-FBO depth attach site: depthTex is packed depth24+stencil8, and
+        // mixing attachment points would strand a stale stencil attachment (see newSceneDepthTexture). Benign until
+        // now only because this re-attaches the SAME texture the FBO already carries.
+        GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_STENCIL_ATTACHMENT,
                 GL11.GL_TEXTURE_2D, this.depthTex, 0);
         GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT0,
                 GL11.GL_TEXTURE_2D, front(0), 0);

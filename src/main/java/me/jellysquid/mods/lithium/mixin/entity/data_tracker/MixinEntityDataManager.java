@@ -36,12 +36,15 @@ public abstract class MixinEntityDataManager {
      * Mirror every registration into the array. {@code setEntry} is the single place vanilla inserts into the map,
      * and it only runs from {@code register} during entity construction. Type-erasure forces the raw generic shapes.
      */
+    // require = 1: this redirect is what POPULATES the array the @Overwrite'd getEntry reads. A silent apply failure
+    // would leave every lookup returning null — a crash on the first entity spawn, with nothing pointing here.
     @Redirect(
             method = "setEntry",
             at = @At(
                     value = "INVOKE",
                     target = "Ljava/util/Map;put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;"
-            )
+            ),
+            require = 1
     )
     private Object yumelium$mirrorPut(Map<Object, Object> map, Object keyRaw, Object valueRaw) {
         int k = (Integer) keyRaw;
