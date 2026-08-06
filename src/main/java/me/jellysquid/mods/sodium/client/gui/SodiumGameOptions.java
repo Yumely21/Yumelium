@@ -93,6 +93,10 @@ public class SodiumGameOptions {
         // the shadow pass's build is reused by the camera pass in the same frame, and distant hulls rebuild at a
         // reduced rate. Near entities keep per-frame animation, so ON has no visible cost.
         public boolean modRendererCache = true;
+        // The Betweenlands gas heat-haze under OUR shader pipeline: draws BL's (still-populated) GAS_CLOUDS_HEAT_HAZE
+        // particle batch into a mask and reapplies BL's own screen warp before the pack's `final`. BL's native effect
+        // lives in its WorldShader chain, which yields while Yumelium shaders are ON; shaders OFF → BL handles it.
+        public boolean blHeatHaze = true;
         // Connected textures. The engine is ours; the tiles come from the Yumelium companion resource pack, so this is a
         // plain on/off — the old Legacy/New choice only existed to pick between two tile sets embedded in the jar, and
         // the jar no longer embeds any. With it on but no pack installed, glass just renders normally.

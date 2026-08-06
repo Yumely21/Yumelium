@@ -121,6 +121,11 @@ public final class RenderTargets {
      * the Iris semantics the pack was written against (same-texel read+write; blend on that slot is off). */
     public static final int OVERLAY_COLORTEX6_UNIT = 48;
 
+    /** The Betweenlands gas heat-haze mask for the pipeline's warp pass (see IrisPipeline#runBlHazeWarp): unit 39 is
+     * the top of the only free gap (custom-image samplers grow upward from 27 — see the unit-27 collision note at
+     * {@code bindOpaqueShadowForGbuffers}), and the bind is transient (raw GL inside the warp pass only). */
+    public static final int BL_HAZE_UNIT = 39;
+
     /** 1×1 stand-ins for the resource-pack labPBR textures ({@code specular}/{@code normals}) that this port never has:
      * UNASSIGNED those samplers read unit 0 = the BLOCK ATLAS, and customEmission.glsl then treats the sprite's own
      * mip-averaged alpha (0&lt;a&lt;1 on edge texels) as labPBR emission — held items burst 10× emissive in the dark END
@@ -235,6 +240,19 @@ public final class RenderTargets {
     // is a spec feedback hazard even when glDrawBuffers doesn't list the slot. Tracking the real high-water mark makes
     // the detach exact at any width. All attach sites operate on this single `fbo`, so one counter is enough.
     private int colorAttachHigh = 1;
+
+    // The Betweenlands gas heat-haze mask (task #16): BetweenlandsCompat's RenderWorldLast hook draws BL's
+    // GAS_CLOUDS_HEAT_HAZE particle batch into this private FBO, and IrisPipeline#runBlHazeWarp reads the alpha as
+    // the distortion multiplier. The depth attachment is a PRIVATE per-frame copy of the scene depth: the batch's
+    // depthMaskPass re-draws its quads depth-only (BL's own scheme), and on the shared depthTex that stamp would
+    // poison the composite chain's depthtex0 — the copy both absorbs the stamp AND depth-tests each gas fragment
+    // against the scene. That test is STRICTER than BL world.fsh's "inBack" gate, a deliberate V1 divergence: BL's
+    // gas buffer has NO scene depth (cleared to 1.0), so ALL gas alpha accumulates and the shader gates per pixel on
+    // the NEAREST gas depth only — gas occluded behind a nearer visible cloud still feeds BL's multiplier, while
+    // here occluded gas contributes nothing (slightly weaker shimmer in multi-cloud scenes; walls never wobble).
+    private int blHazeTex;
+    private int blHazeDepthTex;
+    private int blHazeFbo;
 
     // Procedural noise texture (noisetex) — size-independent, created lazily, torn down in destroy(). Many pack effects
     // (clouds, the sun-glare halo, dithering, water) sample it; without a real noise texture they read the scene colour
@@ -541,6 +559,18 @@ public final class RenderTargets {
                 GL11.GL_TEXTURE_2D, this.opaqueDepthColorTex, 0);
         GL20C.glDrawBuffers(new int[]{GL30C.GL_COLOR_ATTACHMENT0});
 
+        // Betweenlands heat-haze mask target (see the field note). Same RGBA8 / DEPTH24_STENCIL8 formats as the scene
+        // pair so the per-frame scene-depth snapshot can be a glCopyImageSubData (format compatibility rule).
+        this.blHazeTex = newColorTexture(w, h, GL11C.GL_RGBA8);
+        this.blHazeDepthTex = newSceneDepthTexture(w, h);
+        this.blHazeFbo = GL30C.glGenFramebuffers();
+        GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, this.blHazeFbo);
+        GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_COLOR_ATTACHMENT0,
+                GL11.GL_TEXTURE_2D, this.blHazeTex, 0);
+        GL30C.glFramebufferTexture2D(GL30C.GL_FRAMEBUFFER, GL30C.GL_DEPTH_STENCIL_ATTACHMENT,
+                GL11.GL_TEXTURE_2D, this.blHazeDepthTex, 0);
+        GL20C.glDrawBuffers(new int[]{GL30C.GL_COLOR_ATTACHMENT0});
+
         this.fbo = GL30C.glGenFramebuffers();
         GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, this.fbo);
         // DEPTH_STENCIL attachment, not DEPTH: depthTex is packed depth24+stencil8 (see newSceneDepthTexture) and the
@@ -643,6 +673,44 @@ public final class RenderTargets {
         }
         org.lwjgl.opengl.GL43C.glCopyImageSubData(this.depthTex, GL11.GL_TEXTURE_2D, 0, 0, 0, 0,
                 this.waterDepthTex, GL11.GL_TEXTURE_2D, 0, 0, 0, 0, this.width, this.height, 1);
+    }
+
+    /** The Betweenlands heat-haze mask colour texture (0 = unavailable). */
+    public int blHazeTexture() {
+        return this.blHazeTex;
+    }
+
+    /**
+     * Binds the heat-haze mask FBO for the gas batch draw (BetweenlandsCompat's RenderWorldLast hook): snapshots the
+     * live scene depth into the PRIVATE haze depth (the depth test then culls occluded gas per FRAGMENT — a stricter
+     * stand-in for BL world.fsh's per-pixel nearest-gas "inBack" gate, see the field note — and the batch's own
+     * depth-stamp pass lands harmlessly in the copy instead of the scene), then clears the colour to transparent.
+     * Clear colour is saved/restored with RAW GL only — GlStateManager's clearColor cache never sees the temporary
+     * value, so it stays coherent.
+     *
+     * @return false when the targets are not live (caller skips the draw)
+     */
+    public boolean beginBlHazeMask() {
+        if (!this.created || this.blHazeFbo == 0) {
+            return false;
+        }
+        org.lwjgl.opengl.GL43C.glCopyImageSubData(this.depthTex, GL11.GL_TEXTURE_2D, 0, 0, 0, 0,
+                this.blHazeDepthTex, GL11.GL_TEXTURE_2D, 0, 0, 0, 0, this.width, this.height, 1);
+        GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, this.blHazeFbo);
+        GlStateManager.viewport(0, 0, this.width, this.height);
+        java.nio.FloatBuffer prevClear = org.lwjgl.BufferUtils.createFloatBuffer(16);
+        GL11C.glGetFloatv(GL11.GL_COLOR_CLEAR_VALUE, prevClear);
+        GL11.glClearColor(0.0F, 0.0F, 0.0F, 0.0F);
+        GL11.glClear(GL11.GL_COLOR_BUFFER_BIT); // colour ONLY — the depth just snapshotted is the test reference
+        GL11.glClearColor(prevClear.get(0), prevClear.get(1), prevClear.get(2), prevClear.get(3));
+        return true;
+    }
+
+    /** Restores the world FBO + the enclosing pass's draw-buffer list after {@link #beginBlHazeMask}. */
+    public void endBlHazeMask() {
+        GL30C.glBindFramebuffer(GL30C.GL_FRAMEBUFFER, this.fbo);
+        restoreActiveDrawBuffers();
+        GlStateManager.viewport(0, 0, this.width, this.height);
     }
 
     /** Snapshots colortex5 (deferred1's {@code waterRefColor} + cloudLinearDepth) into {@link #waterRefTex}. Called from
@@ -2052,6 +2120,14 @@ public final class RenderTargets {
         }
         deleteTexture(this.waterRefTex);
         this.waterRefTex = 0;
+        deleteTexture(this.blHazeTex);
+        this.blHazeTex = 0;
+        deleteTexture(this.blHazeDepthTex);
+        this.blHazeDepthTex = 0;
+        if (this.blHazeFbo != 0) {
+            GL30C.glDeleteFramebuffers(this.blHazeFbo);
+            this.blHazeFbo = 0;
+        }
         if (this.fbo != 0) {
             GL30C.glDeleteFramebuffers(this.fbo);
             this.fbo = 0;

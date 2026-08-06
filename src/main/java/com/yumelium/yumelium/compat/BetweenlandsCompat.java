@@ -2,10 +2,20 @@ package com.yumelium.yumelium.compat;
 
 import com.yumelium.yumelium.YumeliumMod;
 import com.yumelium.yumelium.shaders.pipeline.IrisPipeline;
+import me.jellysquid.mods.sodium.client.SodiumClientMod;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.GlStateManager;
+import net.minecraft.client.renderer.OpenGlHelper;
+import net.minecraft.client.renderer.Tessellator;
+import net.minecraft.entity.Entity;
+import net.minecraft.util.ResourceLocation;
+import net.minecraftforge.client.event.RenderWorldLastEvent;
+import net.minecraftforge.fml.common.eventhandler.EventPriority;
 import net.minecraftforge.fml.common.eventhandler.SubscribeEvent;
 import net.minecraftforge.fml.common.gameevent.TickEvent;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 
 /**
  * The Betweenlands compat — yield its shader system to ours, dynamically.
@@ -105,6 +115,121 @@ public final class BetweenlandsCompat {
             YumeliumMod.LOGGER.warn("[compat] Betweenlands shader-chain reset unavailable (a stale-frame ghost may"
                     + " appear when toggling Yumelium shaders off inside its dimension)", t);
         }
+    }
+
+    // --- Gas heat-haze port (task #16, 2026-08-06) ------------------------------------------------------------------
+
+    /** Kill switch for the heat-haze reimplementation (the GUI toggle is {@code yumelium_plus.bl_heat_haze}). */
+    public static final boolean BL_HEAT_HAZE_PORT = true;
+
+    private boolean hazeBroken;      // reflection failed once — stand down permanently (everything else keeps working)
+    private Object hazeBatch;        // DefaultParticleBatches.GAS_CLOUDS_HEAT_HAZE (public static final)
+    private Object hazeRenderer;     // BatchedParticleRenderer.INSTANCE (public static final)
+    private Method hazeIsEmpty;      // ParticleBatch.isEmpty()
+    private Method hazeRenderBatch;  // BatchedParticleRenderer.renderBatch(ParticleBatch, Entity, float)
+    private final ResourceLocation gasCloudTexture =
+            new ResourceLocation("thebetweenlands", "textures/particle/gas_cloud.png");
+
+    /**
+     * Re-renders The Betweenlands' gas heat-haze DISTORTION while OUR pipeline is on. BL's own effect lives in its
+     * WorldShader post chain — exactly what the yield above keeps off — so with Yumelium shaders the visible textured
+     * gas still rendered but the shimmer vanished. Bytecode ground truth (3.9.6): every spawner adds its gas particles
+     * to {@code GAS_CLOUDS_HEAT_HAZE} UNCONDITIONALLY (no shader check — the decay pit's TileEntityDecayPitControl,
+     * EntityGasCloud, Splodeshroom, Sludge Menace...), the batch keeps ticking via BatchedParticleRenderer.update(),
+     * and only the DRAW sat inside the {@code isWorldShaderActive()} branch of WorldRenderHandler. So this hook draws
+     * that same batch, at the same event (LOWEST = after BL's own WorldRenderHandler), into the pipeline's private
+     * mask FBO — the batch object manages its whole GL bracket itself (blend, alpha test, lightmap-format quads, and
+     * its depth-stamp second pass, which lands in the mask's PRIVATE scene-depth copy). IrisPipeline#runBlHazeWarp
+     * then applies BL's world.fsh warp to the finished frame. The two HEAT_HAZE_*_ATLAS batches (dungeon beam
+     * shimmer) are deliberately NOT drawn: their SHADER_FILTER rejects adds while BL's shader is off, so they are
+     * empty — reproducing them would mean faking {@code isWorldShaderActive}, which re-engages the whole chain.
+     */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public void onRenderWorldLast(RenderWorldLastEvent event) {
+        if (!BL_HEAT_HAZE_PORT || this.hazeBroken || this.broken) {
+            return;
+        }
+        if (!SodiumClientMod.options().yumeliumPlus.blHeatHaze) {
+            return;
+        }
+        IrisPipeline pipeline = IrisPipeline.instance();
+        if (!pipeline.isEnabled() || this.savedUseShader == null) {
+            // isEnabled false → BL's own restored chain draws the haze natively; never double-render.
+            // savedUseShader == null → either the user disabled BL shaders THEMSELVES (BL then never draws this
+            // effect in any mode — parity: neither do we) or the per-tick yield hasn't engaged yet this session
+            // (≤1 tick after enabling, when BL's own earlier handler could still draw natively — skip = no double).
+            return;
+        }
+        try {
+            if (this.hazeRenderBatch == null && !resolveHaze()) {
+                return;
+            }
+            if ((Boolean) this.hazeIsEmpty.invoke(this.hazeBatch)) {
+                return; // no gas anywhere (the common case, any dimension) — zero GL work
+            }
+            Minecraft mc = Minecraft.getMinecraft();
+            Entity view = mc.getRenderViewEntity();
+            if (view == null || !pipeline.blHazeMaskBegin()) {
+                return;
+            }
+            boolean drew = false;
+            try {
+                // The batch's own texture is null = "use bound" — BL's WorldRenderHandler binds gas_cloud.png here too.
+                GlStateManager.setActiveTexture(OpenGlHelper.defaultTexUnit);
+                mc.getTextureManager().bindTexture(this.gasCloudTexture);
+                int stackDepth = org.lwjgl.opengl.GL11.glGetInteger(org.lwjgl.opengl.GL11.GL_MODELVIEW_STACK_DEPTH);
+                try {
+                    this.hazeRenderBatch.invoke(this.hazeRenderer, this.hazeBatch, view, event.getPartialTicks());
+                    drew = true;
+                } catch (Throwable inner) {
+                    // BL's renderBatchType has NO exception table: a throw mid-loop leaves the SHARED Tessellator
+                    // mid-build, the modelview pushed, blend on, alphaFunc 0.004 — and in the depth-stamp window,
+                    // colorMask all-false. Swallowing that (the outer latch) without unwinding is exactly the
+                    // 34ea52c "Already building!" corruption family: the next shared-Tessellator begin() (hand pass,
+                    // or our own drawFullscreenQuad — whose catch would then disable the whole pipeline) crashes at
+                    // an unrelated site. Reproduce the bracket's own restores before latching. All through
+                    // GlStateManager (BL set the leaked values through it too — caches stay coherent); the drain's
+                    // finishDrawing throws when NOT mid-build, which is fine on this failure-only path.
+                    try {
+                        Tessellator.getInstance().getBuffer().finishDrawing();
+                    } catch (Throwable ignored) {
+                    }
+                    while (org.lwjgl.opengl.GL11.glGetInteger(org.lwjgl.opengl.GL11.GL_MODELVIEW_STACK_DEPTH) > stackDepth) {
+                        GlStateManager.popMatrix();
+                    }
+                    GlStateManager.colorMask(true, true, true, true);
+                    GlStateManager.depthMask(true);
+                    GlStateManager.disableBlend();
+                    GlStateManager.tryBlendFuncSeparate(GlStateManager.SourceFactor.SRC_ALPHA,
+                            GlStateManager.DestFactor.ONE_MINUS_SRC_ALPHA,
+                            GlStateManager.SourceFactor.ONE, GlStateManager.DestFactor.ZERO);
+                    GlStateManager.alphaFunc(org.lwjgl.opengl.GL11.GL_GREATER, 0.1F);
+                    GlStateManager.color(1.0F, 1.0F, 1.0F, 1.0F);
+                    GlStateManager.enableCull();
+                    GlStateManager.enableDepth();
+                    throw inner; // the outer catch latches hazeBroken + logs
+                }
+            } finally {
+                pipeline.blHazeMaskEnd(drew);
+            }
+        } catch (Throwable t) {
+            this.hazeBroken = true;
+            YumeliumMod.LOGGER.warn("[compat] Betweenlands heat-haze port disabled", t);
+        }
+    }
+
+    private boolean resolveHaze() throws Exception {
+        Class<?> batches = Class.forName("thebetweenlands.client.render.particle.DefaultParticleBatches");
+        this.hazeBatch = batches.getField("GAS_CLOUDS_HEAT_HAZE").get(null);
+        Class<?> rendererCls = Class.forName("thebetweenlands.client.render.particle.BatchedParticleRenderer");
+        this.hazeRenderer = rendererCls.getField("INSTANCE").get(null);
+        this.hazeIsEmpty = this.hazeBatch.getClass().getMethod("isEmpty");
+        this.hazeRenderBatch = rendererCls.getMethod("renderBatch",
+                this.hazeBatch.getClass(), Entity.class, float.class);
+        if (SodiumClientMod.debugLogs()) {
+            YumeliumMod.LOGGER.info("[compat] Betweenlands heat-haze port armed (GAS_CLOUDS_HEAT_HAZE resolved)");
+        }
+        return true;
     }
 
     // --- Sludge Menace dummy-dispatch skip (task #15, 2026-08-04) -------------------------------------------------

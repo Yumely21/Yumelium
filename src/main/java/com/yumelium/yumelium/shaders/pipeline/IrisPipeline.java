@@ -414,6 +414,48 @@ public final class IrisPipeline {
             "    gl_FragColor = vec4(c4.rgb, z0 <= 0.1 ? min(c4.a, handReflectMax) : c4.a);\n" +
             "}\n";
 
+    // The Betweenlands gas heat-haze warp (task #16): BL implements its gas shimmer in its OWN post chain
+    // (WorldShader), which BetweenlandsCompat forces off while our pipeline runs — the visible textured gas kept
+    // rendering but the distortion vanished. The compat's RenderWorldLast hook draws BL's GAS_CLOUDS_HEAT_HAZE batch
+    // (still populated + ticked with BL's shader off — bytecode-verified, only the DRAW was shader-gated) into a
+    // private mask FBO (RenderTargets#beginBlHazeMask), and this pass then applies BL's exact world.fsh warp to the
+    // finished colortex3 before the pack's `final`. The mask FBO depth-tests against a scene-depth copy — a STRICTER
+    // per-fragment stand-in for world.fsh's per-pixel nearest-gas "inBack" gate (see the RenderTargets field note).
+    // V1 fidelity cuts: that occlusion difference, and BL's applyFog attenuation of the multiplier at the GAS
+    // fragment's distance — the pit is small and fog-light, so the dominant 20·alpha term stands.
+    private GlslProgram blHazeWarpProgram;
+    private boolean blHazeMaskValid; // armed by blHazeMaskEnd when the compat actually drew gas; cleared per frame
+    private static final String BL_HAZE_WARP_FSH =
+            "#version 120\n" +
+            "uniform sampler2D scene;\n" +          // front colortex3 — the finished pre-`final` image
+            "uniform sampler2D depthtex0;\n" +      // scene depth on unit 1 (bindCompositeReadTextures)
+            "uniform sampler2D blHazeMask;\n" +     // the gas batch's accumulated colour+alpha (unit 39)
+            "uniform mat4 gbufferProjectionInverse;\n" +
+            "uniform mat4 gbufferModelViewInverse;\n" +
+            "uniform vec3 cameraPosition;\n" +
+            "uniform float blHazePhase;\n" +        // (render ticks × 50/300) mod 2π — BL's u_worldTime term, pre-wrapped
+            "varying vec2 texcoord;\n" +
+            "void main() {\n" +
+            "    float haze = texture2D(blHazeMask, texcoord).a;\n" +
+            "    float rawZ = texture2D(depthtex0, texcoord).r;\n" +
+            // rawZ <= 0.1 = the first-person hand (the established hand test — see HAND_REFLECT_FIX_FSH). The mask was
+            // depth-tested against the PRE-hand scene, so gas behind the hand still covers those pixels; BL's own
+            // world.fsh compares against its hand-inclusive depth and spares the hand — reproduce that here.
+            "    if (haze <= 0.0 || rawZ <= 0.1) {\n" +
+            "        gl_FragColor = texture2D(scene, texcoord);\n" +
+            "        return;\n" +
+            "    }\n" +
+            // BL world.fsh:192-198 verbatim: key the ripple phase on the ABSOLUTE world position of the fragment
+            // under the gas — (y + cos(x)·sin(z)) × 5 — and offset the scene fetch HORIZONTALLY by sin(phase)/800 × 20a.
+            "    float z = rawZ * 2.0 - 1.0;\n" +
+            "    vec4 viewPos = gbufferProjectionInverse * vec4(texcoord * 2.0 - 1.0, z, 1.0);\n" +
+            "    viewPos /= viewPos.w;\n" +
+            "    vec3 world = (gbufferModelViewInverse * vec4(viewPos.xyz, 1.0)).xyz + cameraPosition;\n" +
+            "    float fragDistortion = (world.y + cos(world.x) * sin(world.z)) * 5.0;\n" +
+            "    vec2 uv = texcoord + vec2(sin(fragDistortion + blHazePhase) / 800.0, 0.0) * (20.0 * haze);\n" +
+            "    gl_FragColor = texture2D(scene, clamp(uv, 0.0, 1.0));\n" +
+            "}\n";
+
     // The colored-lighting flood-fill compute program (pack `shadowcomp`), dispatched each frame after the shadow pass
     // voxelizes the world into voxel_img: it propagates block-light colour one voxel step through floodfill_img (ping-pong
     // with floodfill_img_copy). Null unless the pack has a shadowcomp AND COLORED_LIGHTING > 0 (→ custom images exist).
@@ -2702,6 +2744,7 @@ public final class IrisPipeline {
                 this.tonemapProgram = GlslProgram.compile("iris_tonemap", DEFAULT_FULLSCREEN_VSH, TONEMAP_FSH);
                 this.depthCopyProgram = GlslProgram.compile("iris_depthcopy", DEFAULT_FULLSCREEN_VSH, DEPTH_COPY_FSH);
                 this.handReflectFixProgram = GlslProgram.compile("iris_handreflectfix", DEFAULT_FULLSCREEN_VSH, HAND_REFLECT_FIX_FSH);
+                this.blHazeWarpProgram = GlslProgram.compile("iris_blhazewarp", DEFAULT_FULLSCREEN_VSH, BL_HAZE_WARP_FSH);
                 this.playerShadowProgram = GlslProgram.compile("iris_playershadow", PLAYER_SHADOW_VSH, PLAYER_SHADOW_FSH);
                 this.curtainProgram = GlslProgram.compile("iris_unloadedcurtain", CURTAIN_VSH, CURTAIN_FSH);
                 compilePrepare(pack);
@@ -6235,6 +6278,7 @@ public final class IrisPipeline {
             this.shadowEntSetupNanos = 0L;
             this.shadowEntDrawNanos = 0L;
             this.shadowEntTesrNanos = 0L;
+            this.blHazeMaskValid = false;   // re-armed only if the compat draws gas this frame (RenderWorldLast)
             this.targets.resize(w, h);
 
             EntityRenderer er = mc.entityRenderer;
@@ -6799,6 +6843,11 @@ public final class IrisPipeline {
                 com.yumelium.yumelium.shaders.gl.ProgramBinaryAudit.runOnce();
             }
 
+            // The Betweenlands gas heat-haze warp — after the full composite chain (it warps the finished image),
+            // before `final` (the pack's sharpen/dither then run on the warped frame). No-op unless the compat's
+            // RenderWorldLast hook drew gas into the mask this frame.
+            runBlHazeWarp();
+
             // Drop any per-draw-slot GL_BLEND overrides the G-buffer passes set (blend.<program>.colortexN = off). They
             // are GLOBAL GL state, not FBO state, so a slot left disabled here would follow MC straight into its GUI/HUD
             // rendering — which is exactly what it did.
@@ -7268,6 +7317,59 @@ public final class IrisPipeline {
         this.targets.bindCompositeTargets(new int[]{4});    // write colortex4 (back side)
         drawFullscreenQuad();
         this.targets.flipTargets(new int[]{4});             // make the fixed colortex4 the new front
+        GlslProgram.unuse();
+    }
+
+    /**
+     * Opens the Betweenlands heat-haze mask capture (called from BetweenlandsCompat's RenderWorldLast hook, only when
+     * the GAS_CLOUDS_HEAT_HAZE batch is non-empty). False = the pipeline is not live this frame → caller skips.
+     */
+    public boolean blHazeMaskBegin() {
+        if (!this.activeThisFrame || this.targets == null || this.blHazeWarpProgram == null) {
+            return false;
+        }
+        return this.targets.beginBlHazeMask();
+    }
+
+    /** Closes the capture; {@code drew} = the batch draw completed (arms {@link #runBlHazeWarp} for this frame). */
+    public void blHazeMaskEnd(boolean drew) {
+        if (this.targets != null) {
+            this.targets.endBlHazeMask();
+        }
+        this.blHazeMaskValid = drew;
+    }
+
+    /**
+     * Applies BL's gas heat-haze warp (world.fsh:192-198) to the finished colortex3, between the composite chain and
+     * the pack's `final` — the pack's sharpen/vignette/dither then run on the warped image, and NO pack source is
+     * touched (no recompile-key interaction). Reads front colortex3 + depthtex0 + the mask, writes back colortex3,
+     * flips. Skipped entirely on frames without gas — the conditional extra flip is safe: "front" follows the flip,
+     * so cross-frame history readers still see the most recently written image.
+     */
+    private void runBlHazeWarp() {
+        if (!this.blHazeMaskValid || this.blHazeWarpProgram == null || this.targets == null) {
+            return;
+        }
+        this.targets.bindCompositeReadTextures();
+        // The mask on its transient high unit (39 — RenderTargets.BL_HAZE_UNIT). Raw GL binds, same as the composite
+        // units: GlStateManager's per-unit cache must never think it knows unit 39.
+        GL13.glActiveTexture(GL13.GL_TEXTURE0 + RenderTargets.BL_HAZE_UNIT);
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D, this.targets.blHazeTexture());
+        GL13.glActiveTexture(GL13.GL_TEXTURE0);
+        this.blHazeWarpProgram.use();
+        this.blHazeWarpProgram.setInt("scene", RenderTargets.COLORTEX_UNIT0 + FINAL_COLORTEX);
+        this.blHazeWarpProgram.setInt("depthtex0", RenderTargets.DEPTHTEX_UNIT);
+        this.blHazeWarpProgram.setInt("blHazeMask", RenderTargets.BL_HAZE_UNIT);
+        this.blHazeWarpProgram.setMatrix4("gbufferProjectionInverse", this.projectionInverse);
+        this.blHazeWarpProgram.setMatrix4("gbufferModelViewInverse", this.modelViewInverse);
+        this.blHazeWarpProgram.setVec3("cameraPosition", (float) this.cameraX, (float) this.cameraY, (float) this.cameraZ);
+        // BL: sin(... + u_worldTime × 50/300) with u_worldTime in render TICKS (20/s) → 10/3 rad per second of our
+        // frameTimeCounter. Pre-wrapped mod 2π in double so an hours-old counter can't erode float sin() precision.
+        this.blHazeWarpProgram.setFloat("blHazePhase",
+                (float) ((this.frameTimeCounter * (10.0 / 3.0)) % (Math.PI * 2.0)));
+        this.targets.bindCompositeTargets(new int[]{FINAL_COLORTEX});
+        drawFullscreenQuad();
+        this.targets.flipTargets(new int[]{FINAL_COLORTEX});
         GlslProgram.unuse();
     }
 
@@ -8263,6 +8365,10 @@ public final class IrisPipeline {
         if (this.handReflectFixProgram != null) {
             this.handReflectFixProgram.delete();
             this.handReflectFixProgram = null;
+        }
+        if (this.blHazeWarpProgram != null) {
+            this.blHazeWarpProgram.delete();
+            this.blHazeWarpProgram = null;
         }
         if (this.playerShadowProgram != null) {
             this.playerShadowProgram.delete();
