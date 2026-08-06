@@ -434,9 +434,18 @@ public final class IrisPipeline {
             "uniform mat4 gbufferModelViewInverse;\n" +
             "uniform vec3 cameraPosition;\n" +
             "uniform float blHazePhase;\n" +        // (render ticks × 50/300) mod 2π — BL's u_worldTime term, pre-wrapped
+            "uniform float diagMaskView;\n" +       // debug_logging live: 1 = show the mask (green) instead of warping
             "varying vec2 texcoord;\n" +
             "void main() {\n" +
             "    float haze = texture2D(blHazeMask, texcoord).a;\n" +
+            // DIAG (debug_logging, live GUI toggle, no rebuild): paint mask coverage/strength green over the scene.
+            // Distinguishes "the mask has silhouette-shaped holes" (boundary-stop = coverage) from "coverage is
+            // fine, the wave PHASE breaks at depth edges" (boundary-stop = phase keying) without a code change.
+            "    if (diagMaskView > 0.5) {\n" +
+            "        vec3 base = texture2D(scene, texcoord).rgb;\n" +
+            "        gl_FragColor = vec4(mix(base, vec3(0.0, 1.0, 0.0), clamp(haze * 3.0, 0.0, 0.8)), 1.0);\n" +
+            "        return;\n" +
+            "    }\n" +
             "    float rawZ = texture2D(depthtex0, texcoord).r;\n" +
             // rawZ <= 0.1 = the first-person hand (the established hand test — see HAND_REFLECT_FIX_FSH). The mask was
             // depth-tested against the PRE-hand scene, so gas behind the hand still covers those pixels; BL's own
@@ -7367,6 +7376,8 @@ public final class IrisPipeline {
         // frameTimeCounter. Pre-wrapped mod 2π in double so an hours-old counter can't erode float sin() precision.
         this.blHazeWarpProgram.setFloat("blHazePhase",
                 (float) ((this.frameTimeCounter * (10.0 / 3.0)) % (Math.PI * 2.0)));
+        this.blHazeWarpProgram.setFloat("diagMaskView",
+                me.jellysquid.mods.sodium.client.SodiumClientMod.debugLogs() ? 1.0F : 0.0F);
         this.targets.bindCompositeTargets(new int[]{FINAL_COLORTEX});
         drawFullscreenQuad();
         this.targets.flipTargets(new int[]{FINAL_COLORTEX});
