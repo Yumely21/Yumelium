@@ -20,7 +20,7 @@ public class SodiumGameOptions {
     public final QualitySettings quality = new QualitySettings();
     public final AdvancedSettings advanced = new AdvancedSettings();
     public final PerformanceSettings performance = new PerformanceSettings();
-    public final NotificationSettings notifications = new NotificationSettings();
+
     public final YumeliumPlusSettings yumeliumPlus = new YumeliumPlusSettings();
 
     private Path configPath;
@@ -261,26 +261,24 @@ public class SodiumGameOptions {
     }
 
     public static class AdvancedSettings {
-        public boolean useVertexArrayObjects = true;
-        public boolean useChunkMultidraw = true;
+        // Removed 2026-08-06 (they had no consumer — see SodiumGameOptionPages.advanced): useVertexArrayObjects,
+        // useChunkMultidraw, animateOnlyVisibleTextures, useParticleCulling, ignoreDriverBlacklist. Dropping the
+        // fields is safe for existing configs: Gson ignores JSON keys with no matching field, and the next save
+        // simply writes the file without them.
         public MultiDrawMode multiDrawMode = MultiDrawMode.DIRECT;
 
-        public boolean animateOnlyVisibleTextures = true;
         public boolean useEntityCulling = true;
-        public boolean useParticleCulling = true;
         public boolean useFogOcclusion = true;
         public boolean useCompactVertexFormat = true;
         public boolean useBlockFaceCulling = true;
         public boolean allowDirectMemoryAccess = true;
         public boolean useAdvancedStagingBuffers = true;
-        public boolean ignoreDriverBlacklist = false;
         // Default ON = vanilla parity (1.12.2 re-sorts translucency as the camera moves). OFF renders translucent
         // quads in mesh-build order, which collapses whenever several translucent surfaces share a section — barely
         // visible in the overworld's single flat water sheet, but The Betweenlands (stacked water levels + plants
         // that embed fluid quads in the same cell) made water behind plants vanish entirely (2026-07-28). This flag
         // also feeds the per-quad sort data Nvidium's FULL translucent mode consumes.
         public boolean translucencySorting = true;
-        public boolean disableIncompatibleModWarnings = false;
     }
 
     public static class PerformanceSettings {
@@ -298,13 +296,12 @@ public class SodiumGameOptions {
 
         public boolean enableVignette = true;
         public boolean enableClouds = true;
-
-        public LightingQuality smoothLighting = LightingQuality.HIGH;
+        // (smoothLighting removed 2026-08-06: the meshing pipeline reads vanilla's ambientOcclusion directly, so the
+        // GUI control is bound to THAT — a Sodium-side copy could only ever disagree with the renderer.)
     }
 
-    public static class NotificationSettings {
-        public boolean hideDonationButton = false;
-    }
+    // (NotificationSettings/hideDonationButton removed 2026-08-06: the donation button it hid does not exist in this
+    // port — SodiumOptionsGUI puts the "Shaders..." button where upstream's sat.)
 
     public enum GraphicsQuality implements FormattedTextProvider {
         DEFAULT(new TextComponentTranslation("generator.default")),

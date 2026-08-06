@@ -18,6 +18,19 @@ import java.util.List;
 public class YumeliumHudOverlay {
     private static final int COLOR = 0xFFFFFFFF;
 
+    /**
+     * The Quality page's "Vignette" control. Forge fires a cancellable Pre event for the vignette element, which is
+     * the whole implementation — no mixin, and mods that draw their own vignette through the same element are
+     * covered too. (Vanilla has no such setting; the darkened screen corners are always on.)
+     */
+    @SubscribeEvent
+    public void onVignette(RenderGameOverlayEvent.Pre event) {
+        if (event.getType() == RenderGameOverlayEvent.ElementType.VIGNETTE
+                && !SodiumClientMod.options().quality.enableVignette) {
+            event.setCanceled(true);
+        }
+    }
+
     @SubscribeEvent
     public void onRenderOverlay(RenderGameOverlayEvent.Post event) {
         if (event.getType() != RenderGameOverlayEvent.ElementType.ALL) {

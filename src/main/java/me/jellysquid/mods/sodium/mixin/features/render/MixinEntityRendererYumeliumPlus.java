@@ -86,6 +86,29 @@ public class MixinEntityRendererYumeliumPlus {
         }
     }
 
+    /**
+     * Weather quality (the Quality page's "Weather" control). Vanilla decides the rain/snow column radius from one
+     * {@code fancyGraphics} read in {@code renderRainSnow} — 10 columns when fancy, 5 when fast (javap: bc 226
+     * {@code iconst_5}, bc 236 the field read, bc 242 {@code bipush 10}) — so overriding just that read IS the
+     * option, with the same DEFAULT/FAST/FANCY semantics Sodium gives every GraphicsQuality: DEFAULT follows the
+     * vanilla graphics setting, the other two pin it. Radius 10 vs 5 is a quadratic cost in a per-column loop that
+     * samples the height map and rebuilds a Tessellator batch, so FAST is a real lever in heavy rain.
+     */
+    @Redirect(method = "renderRainSnow",
+            at = @At(value = "FIELD", target = "Lnet/minecraft/client/settings/GameSettings;fancyGraphics:Z",
+                    opcode = org.objectweb.asm.Opcodes.GETFIELD),
+            require = 1)
+    private boolean yumelium$weatherQuality(net.minecraft.client.settings.GameSettings settings) {
+        switch (SodiumClientMod.options().quality.weatherQuality) {
+            case FAST:
+                return false;
+            case FANCY:
+                return true;
+            default:
+                return settings.fancyGraphics;
+        }
+    }
+
     // Skip the damage camera tilt/shake when disabled.
     @Inject(method = "hurtCameraEffect", at = @At("HEAD"), cancellable = true)
     private void yumelium$toggleScreenShake(float partialTicks, CallbackInfo ci) {

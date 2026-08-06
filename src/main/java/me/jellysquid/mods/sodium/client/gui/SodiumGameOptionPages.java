@@ -165,11 +165,17 @@ public class SodiumGameOptionPages {
                         .setBinding((opts, value) -> opts.particleSetting = value.ordinal(), (opts) -> ParticleMode.fromOrdinal(opts.particleSetting))
                         .setImpact(OptionImpact.MEDIUM)
                         .build())
-                .add(OptionImpl.createBuilder(SodiumGameOptions.LightingQuality.class, sodiumOpts)
+                // Bound to VANILLA's ambientOcclusion, not a Sodium-side copy: the meshing pipeline picks smooth vs
+                // flat lighting from Minecraft.isAmbientOcclusionEnabled() (BlockRenderer:78, FluidRenderer:177), so
+                // the vanilla setting is the one that decides. This control used to write a Sodium field nothing read
+                // while wearing vanilla's own label — it looked like the real thing and did nothing (2026-08-06).
+                .add(OptionImpl.createBuilder(SodiumGameOptions.LightingQuality.class, vanillaOpts)
                         .setName(new TextComponentTranslation("options.ao"))
                         .setTooltip(new TextComponentTranslation("sodium.options.smooth_lighting.tooltip"))
                         .setControl(option -> new CyclingControl<>(option, SodiumGameOptions.LightingQuality.class))
-                        .setBinding((opts, value) -> opts.quality.smoothLighting = value, opts -> opts.quality.smoothLighting)
+                        .setBinding((opts, value) -> opts.ambientOcclusion = value.ordinal(),
+                                opts -> SodiumGameOptions.LightingQuality.values()[
+                                        net.minecraft.util.math.MathHelper.clamp(opts.ambientOcclusion, 0, 2)])
                         .setImpact(OptionImpact.MEDIUM)
                         .setFlags(OptionFlag.REQUIRES_RENDERER_RELOAD)
                         .build())
@@ -225,16 +231,13 @@ public class SodiumGameOptionPages {
         List<OptionGroup> groups = new ArrayList<>();
 
         // NOTE(yumelium): the "use_chunk_multidraw" option (Vintagium 0.2.x MultidrawChunkRenderBackend) is dropped —
-        // the Embeddium 0.5.x engine has a single modern backend and doesn't switch on this flag.
+        // the Embeddium 0.5.x engine has a single modern backend and doesn't switch on this flag. Dropped for the
+        // same reason (2026-08-06): "use_vertex_objects" (the engine always uses VAOs — there is no non-VAO path to
+        // switch to), "use_particle_culling" and "animate_only_visible_textures" (upstream Sodium features this port
+        // never had — the animation lever here is the Yumelium Plus per-category "Animate <X>" set, which IS wired
+        // up), and "ignore_driver_blacklist" (no driver blacklist exists in this port). All four wrote a field
+        // nothing read; a control that cannot do anything is worse than no control.
         groups.add(OptionGroup.createBuilder()
-                .add(OptionImpl.createBuilder(boolean.class, sodiumOpts)
-                        .setName(new TextComponentTranslation("sodium.options.use_vertex_objects.name"))
-                        .setTooltip(new TextComponentTranslation("sodium.options.use_vertex_objects.tooltip"))
-                        .setControl(TickBoxControl::new)
-                        .setBinding((opts, value) -> opts.advanced.useVertexArrayObjects = value, opts -> opts.advanced.useVertexArrayObjects)
-                        .setFlags(OptionFlag.REQUIRES_RENDERER_RELOAD)
-                        .setImpact(OptionImpact.LOW)
-                        .build())
                 .add(OptionImpl.createBuilder(SodiumGameOptions.MultiDrawMode.class, sodiumOpts)
                         .setName(new TextComponentTranslation("yumelium.options.multidraw_mode.name"))
                         .setTooltip(new TextComponentTranslation("yumelium.options.multidraw_mode.tooltip"))
@@ -289,22 +292,6 @@ public class SodiumGameOptionPages {
                         .setBinding((opts, value) -> opts.advanced.useEntityCulling = value, opts -> opts.advanced.useEntityCulling)
                         .build()
                 )
-                .add(OptionImpl.createBuilder(boolean.class, sodiumOpts)
-                        .setName(new TextComponentTranslation("sodium.options.use_particle_culling.name"))
-                        .setTooltip(new TextComponentTranslation("sodium.options.use_particle_culling.tooltip"))
-                        .setControl(TickBoxControl::new)
-                        .setImpact(OptionImpact.LOW)
-                        .setBinding((opts, value) -> opts.advanced.useParticleCulling = value, opts -> opts.advanced.useParticleCulling)
-                        .build()
-                )
-                .add(OptionImpl.createBuilder(boolean.class, sodiumOpts)
-                        .setName(new TextComponentTranslation("sodium.options.animate_only_visible_textures.name"))
-                        .setTooltip(new TextComponentTranslation("sodium.options.animate_only_visible_textures.tooltip"))
-                        .setControl(TickBoxControl::new)
-                        .setImpact(OptionImpact.HIGH)
-                        .setBinding((opts, value) -> opts.advanced.animateOnlyVisibleTextures = value, opts -> opts.advanced.animateOnlyVisibleTextures)
-                        .build()
-                )
                 .build());
 
         groups.add(OptionGroup.createBuilder()
@@ -314,16 +301,6 @@ public class SodiumGameOptionPages {
                         .setControl(TickBoxControl::new)
                         .setImpact(OptionImpact.HIGH)
                         .setBinding((opts, value) -> opts.advanced.allowDirectMemoryAccess = value, opts -> opts.advanced.allowDirectMemoryAccess)
-                        .build()
-                )
-                .build());
-
-        groups.add(OptionGroup.createBuilder()
-                .add(OptionImpl.createBuilder(boolean.class, sodiumOpts)
-                        .setName(new TextComponentTranslation("sodium.options.ignore_driver_blacklist.name"))
-                        .setTooltip(new TextComponentTranslation("sodium.options.ignore_driver_blacklist.tooltip"))
-                        .setControl(TickBoxControl::new)
-                        .setBinding((opts, value) -> opts.advanced.ignoreDriverBlacklist = value, opts -> opts.advanced.ignoreDriverBlacklist)
                         .build()
                 )
                 .build());
