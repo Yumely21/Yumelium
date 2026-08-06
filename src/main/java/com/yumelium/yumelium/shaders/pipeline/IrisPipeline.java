@@ -1059,7 +1059,8 @@ public final class IrisPipeline {
 
     private GlslProgram curtainProgram;
 
-    /** Per-frame threshold for the VL underground gate — local average surface − 8, or −1e6 when gated off. */
+    /** Per-frame threshold for the VL underground gate — the local MAXIMUM surface height − 2 (see gatherWorldState:
+     * an average let an open pit shaft drag the threshold below the room), or −1e6 when gated off. */
     private float undergroundSurfaceY = -1.0e6F;
 
     private static final String PLAYER_SHADOW_FSH =
@@ -1705,8 +1706,8 @@ public final class IrisPipeline {
         //     exactly these (RED = genuine depth-compare LIT, occluder unloaded, texel NOT empty — only deeper
         //     geometry in the column). Scale those verdicts by eyeBrightnessM: an eye in darkness (the phantom
         //     situation) kills them; an eye in daylight (a valley floor, a lit pit — where a false kill would show)
-        //     multiplies by ~1.0 and changes nothing. yl_UndergroundSurfaceY is fed per frame (local average surface
-        //     − 8) and parked at -1e6 once the loaded world covers the shadow box, making the gate a strict no-op at
+        //     multiplies by ~1.0 and changes nothing. yl_UndergroundSurfaceY is fed per frame (local MAXIMUM surface
+        //     − 2) and parked at -1e6 once the loaded world covers the shadow box, making the gate a strict no-op at
         //     normal render distances. This replaced the synthetic "world continues" curtain geometry, whose flat
         //     plane double-shadowed real valleys below the average height.
         String replaced = source.replace(anchor,
@@ -4013,7 +4014,8 @@ public final class IrisPipeline {
             // first-person hand). See the entityTargets note. Restored in endHand.
             if (NORMAL_GBUFFER_ENABLED && this.targets != null && this.handTargets != null) {
                 this.targets.beginTargets(this.handTargets, blendOffFor("gbuffers_hand"));
-                // Re-attach the scene depth (the water pass swapped it) so the hand's depth writes land in depthTex — the
+                // Re-attach the scene depth (beginTargets above attached this pass's own list) so the hand's depth writes
+                // land in depthTex — the
                 // exact buffer the composite reads as depthtex0. Force depthMask ON too: without a written near depth the
                 // composite reads the BACKGROUND depth behind the hand, treats the hand pixels as sky/terrain, and blends
                 // clouds/sky/fog through them → the see-through first-person hand (worst against the sky, where clouds sit).
@@ -8200,7 +8202,7 @@ public final class IrisPipeline {
             "separateAo", "oldLighting",                      // the vertex-colour legacy format implements exactly these
             "oldHandLight",                                   // pack-side: both held-light uniforms are fed separately
             "particles.ordering",                             // "mixed": our particles draw before deferred, as expected
-            "shadow.culling", "shadowEntities", "shadowBlockEntities", // shadowEntities honoured (all-entity casters); TESR casters not rendered
+            "shadow.culling", "shadowEntities", "shadowBlockEntities", // both honoured: entity casters, and TESR casters since 2026-08-03
             "shadowPlayer",                                   // =true: player + vehicle drawn into the shadow map
             "oldLighting",                                    // =false: vanilla face shade stripped from vertex data
             "breaksAnisotropy", "supportsColorCorrection", "iris.features.optional", // informational, no behaviour

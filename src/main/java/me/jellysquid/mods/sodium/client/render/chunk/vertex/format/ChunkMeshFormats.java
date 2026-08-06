@@ -8,7 +8,8 @@ public class ChunkMeshFormats {
     public static final ChunkVertexType VANILLA_LIKE = new VanillaLikeChunkVertex();
 
     /**
-     * Yumelium/Iris: the compact layout plus a packed per-vertex face normal ({@code a_Normal}, 24-byte stride). Used
+     * Yumelium/Iris: the compact layout plus the per-vertex Iris attributes ({@code a_Normal}, mid-texture, block id,
+     * tangent, mid-block — 40-byte stride; see {@link CompactChunkVertex#NORMAL_STRIDE}). Used
      * for terrain meshing while the Iris shader pipeline is active so pack {@code gbuffers_terrain} shaders (and the
      * built-in deferred lighting) get a real geometric normal. Nvidium is disabled in that mode, so its dependency on
      * the 20-byte {@link #COMPACT} layout is never violated. Switching in/out requires a renderer reload (which the

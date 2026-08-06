@@ -645,19 +645,6 @@ public final class RenderTargets {
         GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_MAG_FILTER, GL11.GL_LINEAR);
     }
 
-    /**
-     * Enables mipmapped reading of colortexN (front) for the DURATION of one pass that declares {@code
-     * colortexNMipmapEnabled = true}: refreshes its mip pyramid from the current contents and switches its min filter to
-     * {@code LINEAR_MIPMAP_LINEAR} so the pack's {@code texture2DLod(colortexN, uv, lod)} reads select the right level.
-     *
-     * <p>MUST be paired with {@link #disableMipmapRead} right after the draw. The switch is temporary because leaving a
-     * mipmap min filter on permanently makes every other pass's plain {@code texture2D(colortexN, uv)} read pick a
-     * fractional auto-LOD (&gt;0), and across the ~10-pass composite chain that compounds into a heavily blurred scene.</p>
-     */
-    /** Binds the scene buffers the translucent gbuffers_water program samples (colortexN → units {@code
-     * WATER_COLORTEX_UNIT0+N}, depthtex → {@code WATER_DEPTHTEX_UNIT}, noisetex → {@code WATER_NOISETEX_UNIT}), then resets
-     * the active unit to 0 so the water draw's atlas sampling (unit 0) is unaffected. colortexN are the FRONT (live) scene;
-     * colortex0/6 are also render targets of this pass (Iris does the same — the SSR reads already-rendered opaque texels). */
     /** Copies colortex0 (the opaque scene) into the water reflection scratch, called once just before the water pass draws
      * so its SSR reads a stable copy (no read-while-render-target feedback). GPU-side copy (no FBO/shader). */
     public void copyColor0ForWater() {
@@ -1345,13 +1332,6 @@ public final class RenderTargets {
         GL13.glActiveTexture(GL13.GL_TEXTURE0);
     }
 
-    /** Binds the three SCENE buffers the OPAQUE gbuffers_terrain fragment samples (colortex10 for coloured blocklight,
-     * colortex18 for the Voxy SS-shadow, shadowcolor0 for stained-glass shadow) onto their dedicated high units, so those
-     * samplers stop defaulting to unit 0 = the block atlas. colortex10 is also a terrain draw-buffer attachment but the
-     * transformed fragment never writes that slot (it emits only fragColor + iris_FragNormal), so this is the same
-     * read-the-reprojected-buffer pattern real Iris runs in gbuffers_terrain — not a live feedback loop. Resets the
-     * active unit to 0 so the follow-on atlas sampling on unit 0 is unaffected (GlStateManager's cache still thinks 0 is
-     * active). */
     /** Binds the opaque-only shadow depth ({@code shadowtex1}) on {@link #TERRAIN_SHADOWTEX1_UNIT} for the gbuffers
      * programs. Compare mode is permanently ON on this texture, matching their {@code shadow2D} reads. */
     public void bindOpaqueShadowForGbuffers() {
@@ -1364,6 +1344,13 @@ public final class RenderTargets {
         GL13.glActiveTexture(GL13.GL_TEXTURE0);
     }
 
+    /** Binds the three SCENE buffers the OPAQUE gbuffers_terrain fragment samples (colortex10 for coloured blocklight,
+     * colortex18 for the Voxy SS-shadow, shadowcolor0 for stained-glass shadow) onto their dedicated high units, so those
+     * samplers stop defaulting to unit 0 = the block atlas. colortex10 is also a terrain draw-buffer attachment but the
+     * transformed fragment never writes that slot (it emits only fragColor + iris_FragNormal), so this is the same
+     * read-the-reprojected-buffer pattern real Iris runs in gbuffers_terrain — not a live feedback loop. Resets the
+     * active unit to 0 so the follow-on atlas sampling on unit 0 is unaffected (GlStateManager's cache still thinks 0 is
+     * active). */
     public void bindTerrainSceneTextures() {
         GL13.glActiveTexture(GL13.GL_TEXTURE0 + TERRAIN_COLORTEX10_UNIT);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, front(10));
@@ -1376,6 +1363,15 @@ public final class RenderTargets {
         GL13.glActiveTexture(GL13.GL_TEXTURE0);
     }
 
+    /**
+     * Enables mipmapped reading of colortexN (front) for the DURATION of one pass that declares {@code
+     * colortexNMipmapEnabled = true}: refreshes its mip pyramid from the current contents and switches its min filter to
+     * {@code LINEAR_MIPMAP_LINEAR} so the pack's {@code texture2DLod(colortexN, uv, lod)} reads select the right level.
+     *
+     * <p>MUST be paired with {@link #disableMipmapRead} right after the draw. The switch is temporary because leaving a
+     * mipmap min filter on permanently makes every other pass's plain {@code texture2D(colortexN, uv)} read pick a
+     * fractional auto-LOD (&gt;0), and across the ~10-pass composite chain that compounds into a heavily blurred scene.</p>
+     */
     public void enableMipmapRead(int i) {
         if (!MIPMAPPED[i]) {
             return;
@@ -1902,8 +1898,9 @@ public final class RenderTargets {
      * <p>{@code shadowtex1} is {@code sampler2DShadow} even inside composite1, so during a raw-depth pass its
      * {@code shadow2D} is the mismatched combination. That path only runs for samples ALREADY found to be in shadow, and
      * is gated on an exact {@code == 1.0} test that a garbage read fails — so it degrades to "no coloured translucent
-     * shafts" rather than corrupting the shafts themselves. Giving shadowtex1 its own texture object is the real fix and
-     * is only worth it once the shadow pass writes shadowcolor0/1 at all (it is depth-only today).</p>
+     * shafts" rather than corrupting the shafts themselves. (Both follow-ups named here as future work have since
+     * landed: shadowtex1 has its own texture object, {@link #shadowDepthTexOpaque}, and the shadow pass writes
+     * shadowcolor0/1 — the pass is no longer depth-only. This note is kept for the compare-mode reasoning itself.)</p>
      */
     public void setShadowCompareMode(boolean compare) {
         if (this.shadowDepthTex == 0 || this.shadowCompareOn == compare) {

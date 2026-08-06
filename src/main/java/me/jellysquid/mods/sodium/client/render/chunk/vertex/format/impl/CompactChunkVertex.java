@@ -40,10 +40,12 @@ public class CompactChunkVertex implements ChunkVertexType {
     private static final float TEXTURE_SCALE = (1.0f / TEXTURE_MAX_VALUE);
 
     /**
-     * When true, this format appends a packed face normal ({@code a_Normal}) and uses a 24-byte stride — used only when
-     * the Iris shader pipeline is active (a renderer reload re-meshes into this format). When false, it is byte-for-byte
-     * the original 20-byte compact layout, which Nvidium's raster path depends on. The extra 4 bytes are trailing
-     * padding as far as {@link GlVertexFormat} is concerned; the normal is bound manually in DefaultChunkRenderer.
+     * When true, this format appends the Iris per-vertex attributes — packed face normal ({@code a_Normal}),
+     * mid-texture, block id, tangent and mid-block — for a {@value #NORMAL_STRIDE}-byte stride; used only when the
+     * Iris shader pipeline is active (a renderer reload re-meshes into this format). When false, it is byte-for-byte
+     * the original {@value #BASE_STRIDE}-byte compact layout, which Nvidium's raster path depends on. The appended
+     * bytes are trailing padding as far as {@link GlVertexFormat} is concerned; those attributes are bound manually
+     * in DefaultChunkRenderer.
      */
     private final boolean withNormal;
     private final int stride;

@@ -20,7 +20,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * 3dSkinLayers × Betweenlands decay compat, REBUILT 2026-08-07 from a full bytecode map of both mods (the first
+ * 3dSkinLayers × Betweenlands decay compat, REBUILT 2026-08-06 from a full bytecode map of both mods (the first
  * port and its three patches are autopsied in CLAUDE.md; every design decision below has a bytecode citation in
  * the scratchpad disassemblies).
  *

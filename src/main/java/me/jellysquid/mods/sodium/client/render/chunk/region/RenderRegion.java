@@ -225,7 +225,7 @@ public class RenderRegion {
         public DeviceResources(CommandList commandList, StagingBuffer stagingBuffer) {
             int stride;
             if(!SodiumClientMod.canUseVanillaVertices()) {
-                // Iris: match the active compact stride (24 with a_Normal when shaders are on, else 20). A renderer
+                // Iris: match the active compact stride (40 with the Iris attributes when shaders are on, else 20). A renderer
                 // reload recreates all regions, so every arena is allocated at the stride matching the current mode.
                 stride = ChunkMeshFormats.activeCompact().getVertexFormat().getStride();
             } else {

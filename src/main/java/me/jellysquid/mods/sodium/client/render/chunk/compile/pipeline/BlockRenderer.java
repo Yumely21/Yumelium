@@ -601,10 +601,6 @@ public class BlockRenderer {
     public static final java.util.concurrent.atomic.AtomicInteger DIAG_MIDTEX_MAXRAD =
             new java.util.concurrent.atomic.AtomicInteger();
 
-    static {
-        // AtomicInteger has no accumulate(); wrap the max-update so the use site stays readable.
-    }
-
     private static int clampByte(int v) {
         return v < -128 ? -128 : (v > 127 ? 127 : v);
     }
