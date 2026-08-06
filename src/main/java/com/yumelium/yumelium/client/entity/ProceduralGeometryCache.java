@@ -121,7 +121,13 @@ public final class ProceduralGeometryCache {
      * behaviour there is exactly vanilla.
      */
     public static int passSaltedFrame() {
-        int f = INSTANCE.frame;
+        // Anaglyph 3D runs renderWorldPass TWICE per render tick (EntityRenderer.renderWorld, one colour-masked eye
+        // each), and BL's own counter is bumped from RenderWorldLastEvent — i.e. once per world PASS — so its
+        // once-per-frame guards fire in BOTH eyes. Ours counts render TICKS, so the eye index has to ride in the salt
+        // or the second eye is deduped away and the boss draws into one colour channel only. Disjointness is kept by
+        // construction: camera ≥ 0, shadow < 0, the two eyes differ in the low bit; within one (eye, pass) the many
+        // dummy delegations still compare equal, which is the dedup the guard exists for.
+        int f = (INSTANCE.frame << 1) | (net.minecraft.client.renderer.EntityRenderer.anaglyphField == 1 ? 1 : 0);
         try {
             com.yumelium.yumelium.shaders.pipeline.IrisPipeline p =
                     com.yumelium.yumelium.shaders.pipeline.IrisPipeline.instance();

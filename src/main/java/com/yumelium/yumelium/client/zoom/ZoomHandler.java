@@ -16,8 +16,12 @@ import org.lwjgl.input.Keyboard;
  * applied in {@code MixinEntityRendererZoom}.
  */
 public final class ZoomHandler {
+    // Z, not C: the Betweenlands binds its Radial Menu to C (KeyBindRegistry: keycode 46), and its handler consumes
+    // the press with KeyBinding.setKeyBindState(46, false) — which Forge's KeyBindingMap applies to EVERY binding on
+    // that keycode, ours included, so the zoom never activated with that mod installed (2026-08-06 audit). Z is free
+    // in vanilla 1.12.2 and among the Betweenlands' five binds. Existing installs keep whatever options.txt holds.
     public static final KeyBinding ZOOM_KEY =
-            new KeyBinding("key.yumelium.zoom", Keyboard.KEY_C, "key.categories.yumelium");
+            new KeyBinding("key.yumelium.zoom", Keyboard.KEY_Z, "key.categories.yumelium");
 
     private static final ZoomHandler INSTANCE = new ZoomHandler();
 

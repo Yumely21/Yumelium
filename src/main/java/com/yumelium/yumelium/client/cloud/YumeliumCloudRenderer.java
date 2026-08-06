@@ -52,25 +52,22 @@ public class YumeliumCloudRenderer extends IRenderHandler {
     private boolean buildFailed;
 
     /**
-     * Dimensions that must never get a host cloud layer.
+     * Dimensions that must never get a host cloud layer — vanilla's OWN contract, {@code isSurfaceWorld()}.
      *
-     * <p>The Betweenlands is a fully enclosed swamp dimension with its own sky, fog and ceiling — a drifting vanilla
-     * cloud plane above it is simply wrong, and vanilla only omits clouds where {@code isSurfaceWorld()} is false,
-     * which that dimension does not claim. Forge routes clouds to whichever {@code IRenderHandler} the provider has,
-     * so returning here means NO clouds at all: vanilla's own {@code renderCloudsFancy} is already skipped by the
-     * handler being installed. (Skipping the registration instead would hand the dimension straight back to vanilla
-     * clouds, which is the opposite of what is wanted.)</p>
+     * <p>Installing an {@code IRenderHandler} bypasses the dimension gate entirely: {@code RenderGlobal.renderClouds}
+     * calls {@code FMLClientHandler.renderClouds} FIRST and returns if a handler drew, and only then tests
+     * {@code provider.isSurfaceWorld()}. So the check vanilla would have made becomes OUR responsibility — Forge's
+     * own replacement renderer ({@code net.minecraftforge.client.CloudRenderer.checkSettings}) does exactly this.
+     * Without it we drew a cloud slab in the Nether and at y=8 in the End, which vanilla never does.</p>
      *
-     * <p>Matched on the provider's CLASS NAME, deliberately, not a dimension id: the Betweenlands dimension id is
-     * user-configurable, and a name test needs neither the mod on the classpath nor a class load of its types —
-     * which is the same reason the rest of the mod's Betweenlands handling is reflective (see BetweenlandsCompat and
-     * the Cleanroom classloader invariant in CLAUDE.md).</p>
+     * <p>This also covers the Betweenlands correctly and by ITS OWN declaration rather than a class-name match:
+     * {@code WorldProviderBetweenlands.isSurfaceWorld()} returns its private {@code showClouds} flag, false at all
+     * times except the one moment {@code OverworldRiftSkyRenderer} flips it true to draw the OVERWORLD cloud layer
+     * seen through a Rift and immediately flips it back. The old class-name test suppressed that nested call too,
+     * silently killing a deliberate Betweenlands feature (2026-08-06 audit).</p>
      */
     private static boolean suppressForDimension(WorldClient world) {
-        if (world == null || world.provider == null) {
-            return false;
-        }
-        return world.provider.getClass().getName().startsWith("thebetweenlands.");
+        return world == null || world.provider == null || !world.provider.isSurfaceWorld();
     }
 
     @Override
@@ -94,9 +91,15 @@ public class YumeliumCloudRenderer extends IRenderHandler {
             }
         }
 
-        double px = mc.player.prevPosX + (mc.player.posX - mc.player.prevPosX) * partialTicks;
-        double py = mc.player.prevPosY + (mc.player.posY - mc.player.prevPosY) * partialTicks;
-        double pz = mc.player.prevPosZ + (mc.player.posZ - mc.player.prevPosZ) * partialTicks;
+        // Vanilla positions clouds relative to getRenderViewEntity()'s lastTickPos-interpolated position
+        // (renderWorldPass → renderCloudsCheck → renderClouds); Forge's IRenderHandler.render signature DROPS those
+        // x/y/z, so the handler has to recover them. Identical to mc.player in every ordinary state (F5 included —
+        // third person moves the modelview, not the view entity), but NOT under a camera entity: spectating, or the
+        // Betweenlands' rift sky, which spoofs the VIEW ENTITY's position to (0,50,0) around its nested renderClouds.
+        net.minecraft.entity.Entity view = mc.getRenderViewEntity() != null ? mc.getRenderViewEntity() : mc.player;
+        double px = view.lastTickPosX + (view.posX - view.lastTickPosX) * partialTicks;
+        double py = view.lastTickPosY + (view.posY - view.lastTickPosY) * partialTicks;
+        double pz = view.lastTickPosZ + (view.posZ - view.lastTickPosZ) * partialTicks;
 
         float cloudHeight = world.provider.getCloudHeight();
         double tileBlocks = TILE * CELL; // 3072 — the tile is far larger than the cloud view distance

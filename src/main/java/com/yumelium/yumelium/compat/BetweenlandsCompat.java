@@ -76,6 +76,36 @@ public final class BetweenlandsCompat {
         }
     }
 
+    /**
+     * Hands BL's config field back to its owner for the duration of a config SAVE.
+     *
+     * <p>{@code BetweenlandsConfig} is a Forge <b>annotation</b> config: the field IS the persisted value. When any
+     * config GUI closes, Forge posts this event and BL's {@code ConfigHelper} answers it with
+     * {@code ConfigManager.sync(...)}, which — for a property the user did NOT edit — copies FIELD → FILE and saves.
+     * Our forced {@code false} would therefore be written into the user's {@code config/thebetweenlands/config.cfg}
+     * and persist for good: after that, K would never restore BL's WorldShader, the heat-haze port would stand down
+     * at its {@code savedUseShader == null} gate, and uninstalling Yumelium would leave BL's shaders silently off.
+     * The trigger is ordinary — Mods → The Betweenlands → Config → Done, from the main menu Forge auto-generates.</p>
+     *
+     * <p>HIGHEST priority so the field is honest before BL's own handler syncs. Nulling {@code savedUseShader} makes
+     * the next client tick re-read the field and force again, which also settles the other direction correctly: if
+     * the user DID edit the shader option in that GUI, {@code prop.hasChanged()} makes Forge take FILE → FIELD, so
+     * their new choice wins and we record THAT as their preference instead of writing our stale one back.</p>
+     */
+    @SubscribeEvent(priority = EventPriority.HIGHEST)
+    public void onConfigChanged(net.minecraftforge.fml.client.event.ConfigChangedEvent.OnConfigChangedEvent event) {
+        if (this.broken || this.savedUseShader == null || !"thebetweenlands".equals(event.getModID())) {
+            return;
+        }
+        try {
+            this.useShader.setBoolean(this.rendering, this.savedUseShader);
+            this.savedUseShader = null; // next tick re-forces from whatever the save settled on
+        } catch (Throwable t) {
+            this.broken = true;
+            YumeliumMod.LOGGER.warn("[compat] Betweenlands shader yield disabled (config-save handback failed)", t);
+        }
+    }
+
     private boolean resolve() throws Exception {
         Class<?> cfg = Class.forName("thebetweenlands.common.config.BetweenlandsConfig");
         Object renderingInstance = cfg.getField("RENDERING").get(null);

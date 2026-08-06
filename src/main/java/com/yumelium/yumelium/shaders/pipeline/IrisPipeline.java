@@ -6286,6 +6286,17 @@ public final class IrisPipeline {
             if (w <= 0 || h <= 0) {
                 return;
             }
+            // Latch MC's stencil buffer NOW, while its own framebuffer is bound and nothing of this frame is drawn.
+            // The Betweenlands' stencil renderers (RenderWallHole, RenderCCGroundSpawner, RenderBeamOrigin,
+            // ModelDungeonDoorRunesLayer) call Stencil.reserve(mcFbo) at DRAW time, and reserve() runs
+            // Framebuffer.enableStencil() → createBindFramebuffer(), which DELETES and recreates MC's framebuffer and
+            // ends with framebuffer 0 bound — in the middle of our world pass, silently unbinding our G-buffer for
+            // everything that follows (beginTargets only attaches; it never binds). Doing it here makes that call a
+            // no-op: exactly what MC itself does on a window resize, at most once per session. Also immunises any
+            // other mod that reserves a stencil bit from a render method (2026-08-06 audit).
+            if (!main.isStencilEnabled()) {
+                main.enableStencil();
+            }
             // Per-dimension programs: when the player changes dimension, swap to that world's pack folder and drop the
             // compiled pipeline — initPipeline() below rebuilds everything (programs, disabled-program set, custom
             // images) from the new folder, and the lazy terrain/water/shadow sources (reset by destroy()) re-read it
