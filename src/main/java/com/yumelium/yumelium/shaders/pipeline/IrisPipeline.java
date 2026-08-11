@@ -2704,7 +2704,14 @@ public final class IrisPipeline {
                 // alphaTest/...). BEFORE the texture reads: the gaux4 path comes from texture.gbuffers.gaux4.
                 parseDisabledPrograms(pack);
                 parseMiscDirectives(pack);
-                this.noisePngData = readPackBytes(pack, "lib/textures/noise.png");
+                // noisetex comes from the pack's OWN `texture.noise` directive (BSL: tex/noise.png — packs are TUNED
+                // to their noise texture's statistics); the old hardcoded Complementary path stays as the fallback.
+                // Complementary's directive names the same file it always loaded, so its behaviour is unchanged.
+                String noisePath = resolvedProperties(pack).getOrDefault("texture.noise", "lib/textures/noise.png");
+                this.noisePngData = readPackBytes(pack, noisePath);
+                if (this.noisePngData == null && !"lib/textures/noise.png".equals(noisePath)) {
+                    this.noisePngData = readPackBytes(pack, "lib/textures/noise.png");
+                }
                 // The gaux4/cloud texture the pack's directive names (CLOUD_TEXTURE picks between three files); the
                 // old hardcoded cloud-water.png stays as the fallback if the directive's file is missing.
                 this.waterNormalPngData = readPackBytes(pack, this.gaux4TexturePath);
