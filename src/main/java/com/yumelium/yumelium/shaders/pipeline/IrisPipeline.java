@@ -229,6 +229,18 @@ public final class IrisPipeline {
     // Allocated in initPipeline, cleared each frame, bound to every pass that samples/writes them, destroyed with the pack.
     private CustomImages customImages = new CustomImages();
 
+    // The pack's uniform.*/variable.* custom-uniform expressions, evaluated once per frame on the CPU (BSL M1 —
+    // its timeAngle/timeBrightness/shadowFade live here; unset they read 0 = permanent night). Complementary's
+    // smoothed customs keep their verified hand-tuned uploads; see ENGINE_UPLOAD_EXCLUDE.
+    private com.yumelium.yumelium.shaders.pack.CustomUniforms packCustomUniforms =
+            com.yumelium.yumelium.shaders.pack.CustomUniforms.empty();
+
+    /** Custom-uniform names whose upload stays with the hand-tuned machinery in setSceneUniforms (two smoothing
+     * implementations must never fight over one uniform), plus the natively-fed framemod pair. */
+    private static final java.util.Set<String> ENGINE_UPLOAD_EXCLUDE = new java.util.HashSet<>(java.util.Arrays.asList(
+            "rainFactor", "thunderFactor", "inRainy", "inDry", "inSnowy", "eyeBrightnessM", "eyeBrightnessM2",
+            "framemod8", "framemod2"));
+
     // GL sampler object bound to TEXTURE_ATLAS_UNIT (the WSR textureAtlas): forces the reflection's atlas reads to a
     // capped mip so a grazing-angle (huge lod) reflection can't sample a coarse mip whose texels average across sprite
     // boundaries — which on the 1.12.2 combined block+item atlas bleeds neighbouring item icons into block reflections.
@@ -842,6 +854,7 @@ public final class IrisPipeline {
     private int worldTime;
     private int frameCounter;
     private float rainStrength;
+    private int eyeBiomeId; // 1.12.2 registry id of the biome at the eye — the custom-uniform `biome` input
     private float thunderStrength;
     // inRainy: 1 when the camera's biome has RAIN precipitation (not snow/none), else 0. Complementary's `inRainy` is an
     // OptiFine custom uniform (smooth(if(in(biome_precipitation,1),1,0),...)) we must supply ourselves — the rain-puddle
@@ -2713,6 +2726,8 @@ public final class IrisPipeline {
                 // Custom images (Colored Lighting / WSR voxel + floodfill + wsr textures + SSBOs). Empty unless the pack's
                 // COLORED_LIGHTING option is > 0; when present, allocate the GL textures/buffers up front.
                 this.customImages = buildCustomImages(pack);
+                this.packCustomUniforms =
+                        com.yumelium.yumelium.shaders.pack.CustomUniforms.parse(resolvedProperties(pack));
                 this.customImages.allocate();
                 // Register the pack's custom image/sampler names as provided, so the UNIFORM MISS report below doesn't
                 // flag the ones customImages.bindTo feeds dynamically — and DOES flag anything genuinely unbound.
@@ -3404,11 +3419,18 @@ public final class IrisPipeline {
      */
     private float sunPathRotationDegrees() {
         ShaderOptionSet opts = shaderOptions();
-        int sunAngle = intOption(opts, "SUN_ANGLE", -1);
-        if (sunAngle == -1) {
-            return intOption(opts, "SHADER_STYLE", 4) == 1 ? 0.0F : -40.0F;
+        // Complementary family (detected by its own option names): keep the verified SUN_ANGLE/SHADER_STYLE
+        // derivation — it ALSO declares literal `const float sunPathRotation` lines under #if branches
+        // (common.glsl:463+), so reading the generic option first would pick an arbitrary branch's literal.
+        if (intOption(opts, "SUN_ANGLE", -999999) != -999999 || intOption(opts, "SHADER_STYLE", -999999) != -999999) {
+            int sunAngle = intOption(opts, "SUN_ANGLE", -1);
+            if (sunAngle == -1) {
+                return intOption(opts, "SHADER_STYLE", 4) == 1 ? 0.0F : -40.0F;
+            }
+            return sunAngle;
         }
-        return sunAngle;
+        // Generic OptiFine packs (BSL): the literal `const float sunPathRotation` slider IS the option.
+        return floatOption(opts, "sunPathRotation", 0.0F);
     }
 
     /**
@@ -6387,6 +6409,28 @@ public final class IrisPipeline {
                 this.frameTimeSmooth += (this.frameTime - this.frameTimeSmooth) * 0.1F;
             }
             this.lastFrameNanos = nowNanos;
+            // Evaluate the pack's custom uniforms once per frame (after gatherWorldState fills every input, after
+            // frameTime is fresh — it drives smooth()'s fades). Uploads happen in setSceneUniforms per program.
+            if (!this.packCustomUniforms.isEmpty()) {
+                java.util.Map<String, Float> in = new java.util.HashMap<>();
+                in.put("worldTime", (float) this.worldTime);
+                in.put("frameCounter", (float) this.frameCounter);
+                in.put("frameTimeCounter", this.frameTimeCounter);
+                in.put("blindness", this.blindness);
+                in.put("nightVision", this.nightVision);
+                in.put("darknessFactor", this.darknessFactor);
+                in.put("rainStrength", this.rainStrength);
+                in.put("wetness", this.wetness);
+                in.put("biome", (float) this.eyeBiomeId);
+                in.put("cameraPosition.x", (float) this.cameraX);
+                in.put("cameraPosition.y", (float) this.cameraY);
+                in.put("cameraPosition.z", (float) this.cameraZ);
+                in.put("isEyeInWater", (float) this.isEyeInWater);
+                float yl$sunAngle = this.celestialAngle < 0.75F ? this.celestialAngle + 0.25F : this.celestialAngle - 0.75F;
+                in.put("sunAngle", yl$sunAngle);
+                in.put("shadowAngle", yl$sunAngle < 0.5F ? yl$sunAngle : yl$sunAngle - 0.5F);
+                this.packCustomUniforms.evaluateFrame(in, this.frameTime);
+            }
             // GL-truth compare-mode report on the sampled frame only (2 lines/frame otherwise).
             RenderTargets.diagCompareMode = DIAG_SHADOW_POS && this.frameCounter % 60 == 0;
 
@@ -6631,6 +6675,9 @@ public final class IrisPipeline {
         // inRainy (==1, rain — canRain() is false for deserts + snowy biomes, so rain puddles only form where it rains),
         // inSnowy (==2, snow biome), inDry (==0, neither — desert/mesa/nether-style atmosphere tweaks key on it).
         net.minecraft.world.biome.Biome eyeBiome = world.getBiome(eyePos);
+        // Numeric biome id for the custom-uniform engine's `biome` input. BSL's biome expressions land in the
+        // pre-1.18 numeric branch (shaders.properties #else), whose ids are exactly 1.12.2's registry ids.
+        this.eyeBiomeId = net.minecraft.world.biome.Biome.getIdForBiome(eyeBiome);
         this.inRainy = eyeBiome.canRain() ? 1.0F : 0.0F;
         this.inSnowy = eyeBiome.isSnowyBiome() ? 1.0F : 0.0F;
         this.inDry = (this.inRainy < 0.5F && this.inSnowy < 0.5F) ? 1.0F : 0.0F;
@@ -7933,6 +7980,14 @@ public final class IrisPipeline {
         // "can this eye legitimately be seeing sunlit ground" — no easing wanted.
         program.setFloat("yl_EyeSkylightRaw", this.eyeBrightnessSky / 240.0F);
         program.setFloat("eyeBrightnessM2", this.eyeBrightnessM2); // smoothed "eye in FULL skylight" flag (2s/2s)
+
+        // Pack-defined custom uniforms (the generic uniform.*/variable.* engine — BSL's timeAngle/shadowFade/biome
+        // flags live here). Names in ENGINE_UPLOAD_EXCLUDE stay with the hand-tuned uploads above.
+        for (java.util.Map.Entry<String, Float> e : this.packCustomUniforms.uniformValues().entrySet()) {
+            if (!ENGINE_UPLOAD_EXCLUDE.contains(e.getKey())) {
+                program.setFloat(e.getKey(), e.getValue());
+            }
+        }
         program.setFloat("eyeAltitude", (float) this.cameraY);
         // cameraPositionFract: the pack's `cameraPositionBestFract = cameraPositionFract` (common.glsl:878) — the voxel
         // anchor the end-portal beam + end-crystal voxelization align with. Unset (0) their alignment was off by the
@@ -8208,6 +8263,7 @@ public final class IrisPipeline {
     /** shaders.properties key prefixes the port implements (or whose behaviour it verifiably matches); every other
      * ACTIVE directive is reported as unimplemented. */
     private static final String[] HANDLED_PROPERTY_PREFIXES = {
+            "uniform.", "variable.",                          // the generic custom-uniform engine (CustomUniforms, M1)
             "image.", "bufferObject.",                        // custom images + SSBOs (CustomImages)
             "blend.",                                         // blend.<program>.colortexN = off (custom funcs = listed gap)
             "texture.noise", "texture.gbuffers.gaux4",        // custom textures (gaux4 path honours CLOUD_TEXTURE now)
@@ -8416,6 +8472,7 @@ public final class IrisPipeline {
         }
         this.customImages.destroy();
         this.customImages = new CustomImages();
+        this.packCustomUniforms = com.yumelium.yumelium.shaders.pack.CustomUniforms.empty();
         for (Pass p : this.preparePrograms) {
             p.program.delete();
         }
