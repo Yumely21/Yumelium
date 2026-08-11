@@ -188,6 +188,7 @@ public final class IrisPipeline {
     // lighting) paired with a minimal alpha-test-only fragment, instead of running the heavy gbuffers_terrain shader for
     // depth. Only the vertex is needed — the pack's shadow fragment computes a shadow COLOUR we don't use (depth-only map).
     private String packShadowVertexSource;
+    private String packShadowFragmentSource;
     private boolean packShadowLoaded;
 
     // The active pack's gbuffers_water source {vertex, fragment} + the colortex indices its ACTIVE branch writes (parsed
@@ -4946,6 +4947,12 @@ public final class IrisPipeline {
                     ProgramSource src = pack.programSet().get("shadow");
                     if (src != null && src.vertex() != null) {
                         this.packShadowVertexSource = applyOptions(src.vertex());
+                        // The pack's own shadow FRAGMENT rides along for non-Complementary packs (BSL): the built-in
+                        // SHADOW_FRAGMENT is a Complementary subset (flat int mat 32000-scheme varyings) and cannot
+                        // link against another pack family's shadow vertex — see ShaderChunkRenderer.getShadowProgram.
+                        if (src.fragment() != null) {
+                            this.packShadowFragmentSource = applyOptions(src.fragment());
+                        }
                     }
                 }
             } catch (Throwable t) {
@@ -4953,6 +4960,20 @@ public final class IrisPipeline {
             }
         }
         return this.packShadowVertexSource;
+    }
+
+    /** The pack's own {@code shadow} FRAGMENT (options applied; loaded by {@link #packShadowVertexSource} — call that
+     * first). Null when the pack ships none. */
+    public String packShadowFragmentSource() {
+        packShadowVertexSource();
+        return this.packShadowFragmentSource;
+    }
+
+    /** True while the ACTIVE pack is the embedded built-in one — the only pack whose terrain GLSL takes the
+     * full #120→#330 rewrite path in TerrainShaderTransformer; every real pack takes the legacy light-touch path
+     * regardless of its #version (BSL v10 ships #version 120 wrappers — version sniffing misrouted them). */
+    public boolean isBuiltinPackActive() {
+        return com.yumelium.yumelium.shaders.ShaderPackManager.BUILTIN_NAME.equals(this.activePackName);
     }
 
     /**
@@ -8521,6 +8542,7 @@ public final class IrisPipeline {
         this.packTerrainSources = null;
         this.packTerrainLoaded = false;
         this.packShadowVertexSource = null;
+        this.packShadowFragmentSource = null;
         this.packShadowLoaded = false;
         this.packWaterSources = null;
         this.packWaterTargets = null;

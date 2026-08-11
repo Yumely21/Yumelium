@@ -210,16 +210,34 @@ public abstract class ShaderChunkRenderer implements ChunkRenderer {
             } else {
                 try {
                     String vsh = com.yumelium.yumelium.shaders.pipeline.TerrainShaderTransformer.transformShadowVertex(shadowVsh);
+                    // Fragment pairing (2026-08-11, BSL M0): the built-in SHADOW_FRAGMENT is a COMPLEMENTARY subset —
+                    // it statically consumes `flat in int mat` + `flat in vec4 glColor` and dispatches on the
+                    // 32000-material scheme, so against another pack family's shadow vertex it cannot link. Keep the
+                    // verified built-in pairing exactly when the (transformed) shadow vertex exports Complementary's
+                    // `flat out int mat`; otherwise compile the pack's OWN shadow fragment through the legacy
+                    // transform (a normal gl_FragData fragment — BSL's does its own vegetation/water discards and
+                    // shadowcolor writes; its `tex` sampler defaults to unit 0 = the atlas, like Complementary's).
+                    String fsh;
+                    boolean complementaryScheme = java.util.regex.Pattern
+                            .compile("flat\\s+out\\s+int\\s+mat\\b").matcher(vsh).find();
+                    String packShadowFsh = complementaryScheme ? null
+                            : com.yumelium.yumelium.shaders.pipeline.IrisPipeline.instance().packShadowFragmentSource();
+                    if (complementaryScheme || packShadowFsh == null) {
+                        fsh = com.yumelium.yumelium.shaders.pipeline.TerrainShaderTransformer.shadowFragment(
+                                com.yumelium.yumelium.shaders.pipeline.IrisPipeline.instance()
+                                        .isBooleanOptionOn("CONNECTED_GLASS_EFFECT"));
+                    } else {
+                        fsh = com.yumelium.yumelium.shaders.pipeline.TerrainShaderTransformer
+                                .transformFragment(packShadowFsh, "shadow");
+                    }
                     // Fog NONE (depth-only map, no fog) + a fixed SOLID pass so ChunkShaderInterface never treats it as the
                     // water pass; one program serves both the solid and cutout shadow sub-passes.
                     ChunkShaderOptions shadowOptions = new ChunkShaderOptions(ChunkFogMode.NONE,
                             me.jellysquid.mods.sodium.client.render.chunk.terrain.DefaultTerrainRenderPasses.SOLID, this.vertexType);
-                    this.shadowProgram = this.createShaderFromSource("iris_pack_shadow", vsh,
-                            com.yumelium.yumelium.shaders.pipeline.TerrainShaderTransformer.shadowFragment(
-                                    com.yumelium.yumelium.shaders.pipeline.IrisPipeline.instance()
-                                            .isBooleanOptionOn("CONNECTED_GLASS_EFFECT")), shadowOptions);
+                    this.shadowProgram = this.createShaderFromSource("iris_pack_shadow", vsh, fsh, shadowOptions);
                     me.jellysquid.mods.sodium.client.SodiumClientMod.logger().info(
-                            "[Iris shadow] shadow pass uses the lightweight pack shadow shader");
+                            "[Iris shadow] shadow pass uses the lightweight pack shadow shader ("
+                                    + (complementaryScheme || packShadowFsh == null ? "built-in fragment" : "pack's own fragment") + ")");
                 } catch (Throwable t) {
                     this.shadowProgramFailed = true;
                     me.jellysquid.mods.sodium.client.SodiumClientMod.logger().warn(

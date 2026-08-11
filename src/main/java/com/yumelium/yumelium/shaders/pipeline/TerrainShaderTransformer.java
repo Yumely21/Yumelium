@@ -416,10 +416,14 @@ public final class TerrainShaderTransformer {
     }
 
     /**
-     * A real pack (#version 130+, OptiFine dialect: {@code attribute}, {@code texture2DLod}, multi-buffer
+     * A real pack in the OptiFine dialect ({@code attribute}, {@code texture2DLod}, multi-buffer
      * {@code gl_FragData[n]}). These need the light-touch path: keep the legacy builtins/functions (our GL is a
      * compatibility profile) instead of the built-in pack's fuller #120→#330 rewrite (which would force a single
      * {@code out fragColor}, colliding with the pack's {@code gl_FragData[n]} writes).
+     *
+     * <p>Kept only as a belt: the ROUTING decision is "is the active pack the built-in one" — version sniffing
+     * misrouted BSL v10, whose wrappers are all {@code #version 120} like the built-in pack's (2026-08-11 gap
+     * analysis, the one blocker). Real packs take the legacy path regardless of their #version.</p>
      */
     private static boolean isLegacy(String source) {
         Matcher m = Pattern.compile("#version\\s+(\\d+)").matcher(source);
@@ -433,7 +437,7 @@ public final class TerrainShaderTransformer {
     /** @param what only names the dump file — gbuffers_water reaches transformFragmentLegacy through this same call,
      *  and both writing to one filename made the dump silently show whichever compiled last. */
     public static String transformFragment(String packFragment, String what) {
-        if (isLegacy(packFragment)) {
+        if (!IrisPipeline.instance().isBuiltinPackActive() || isLegacy(packFragment)) {
             return transformFragmentLegacy(packFragment, what);
         }
         String body = stripVersion(packFragment);
@@ -487,6 +491,14 @@ public final class TerrainShaderTransformer {
         String body = stripVersion(packFragment);
         body = replaceWord(body, "gtexture", "u_BlockTex");
         body = replaceWord(body, "lightmap", "u_LightTex");
+        // BSL family: the atlas sampler is literally `uniform sampler2D texture;` — legal in the pack's own #120
+        // dialect, but under our promoted #330 header it shadows the builtin function, and the bias regex below
+        // wouldn't know the name. Renamed ONLY when that exact declaration exists: a pack that declares no such
+        // sampler may legitimately call the builtin texture(), which a blind word-replace would corrupt.
+        // \b-bounded (replaceWord), so texture2D/texture2DLod are untouched.
+        if (Pattern.compile("uniform\\s+sampler2D\\s+texture\\s*;").matcher(body).find()) {
+            body = replaceWord(body, "texture", "u_BlockTex");
+        }
         // Force the per-material mip bias onto the atlas albedo samples (as the non-legacy path does). Without it the real
         // pack's legacy fragment samples the block atlas at the AUTO mip level, where a cutout sprite's transparent BLACK
         // border texels bleed into the grass/foliage through mipmapping → the checkered black fringes on grass. iris_MipBias
@@ -502,6 +514,7 @@ public final class TerrainShaderTransformer {
         // with the per-layer alpha test (0.1 cutout / 0.5 mipped) — iris_AlphaCutoff is exactly that value per material
         // (chunk_material.glsl), so ON now matches OFF. Anchored on the pack's marker comment; a pack update that drops
         // the anchor loses only this hardening, and the miss is logged loudly below.
+        boolean genericCutout = false;
         if ("terrain".equals(what)) {
             String anchor = "if (color.a <= 0.00001) discard; // 6WIR4HT23";
             // With ANISOTROPIC_FILTER on, `color` came from the pack's textureAF, which boosts every sample's alpha
@@ -536,9 +549,13 @@ public final class TerrainShaderTransformer {
                             : "")
                     + "    if (iris_AlphaCutoff > 0.05) color.a = 1.0; // [yumelium] cutout survivors draw OPAQUE (fixed-function parity)\n");
             if (replaced.equals(body)) {
-                me.jellysquid.mods.sodium.client.SodiumClientMod.logger().warn(
-                        "[Yumelium] terrain alpha-cutoff anchor MISSING (pack updated?) — low-alpha 'transparent' texels"
-                        + " of modded cutout blocks will write depth and punch holes in late-drawn effects");
+                // Not a Complementary-family fragment. Packs like BSL ship NO in-shader terrain discard at all —
+                // they rely on the host GL alpha test (OptiFine default GREATER 0.1), which the pack terrain pass
+                // does not run with, so every transparent leaf/grass texel would rasterize opaque. Engage the
+                // generic per-material cutout wrapper below instead (the tail chain applies it).
+                genericCutout = true;
+                me.jellysquid.mods.sodium.client.SodiumClientMod.logger().info(
+                        "[Yumelium] no Complementary terrain-discard anchor — generic per-material cutout wrapper engaged");
             } else {
                 body = replaced;
             }
@@ -567,6 +584,20 @@ public final class TerrainShaderTransformer {
             // pack's own fragment (iris_pack_main) for now — it reads ~100 more uniforms we don't set yet. If real block
             // textures appear here, the pack terrain SHADER pipeline (vertex decode + atlas) is working end-to-end.
             tail = "\nvoid main() { gl_FragData[0] = texture2D(tex, texCoord); }\n";
+        } else if (genericCutout) {
+            body = body.replaceAll("\\bvoid\\s+main\\s*\\(", "void iris_pack_main(");
+            // Generic fixed-function cutout parity for packs WITHOUT their own terrain discard: per-material
+            // iris_AlphaCutoff is exactly the OptiFine alpha-test value (0.0 solid / 0.1 cutout / 0.5 cutout-mipped),
+            // and reading gl_FragData[0] back after the pack main is legal in the compatibility profile. Test-then-
+            // OPAQUE = vanilla's alpha test semantics (see the Complementary branch above for the full rationale —
+            // low-alpha survivors must not keep their alpha, or they ghost through downstream consumers).
+            tail = "\nvoid main() {\n" +
+                   "    iris_pack_main();\n" +
+                   "    if (iris_AlphaCutoff > 0.001) {\n" +
+                   "        if (gl_FragData[0].a < iris_AlphaCutoff) discard;\n" +
+                   "        gl_FragData[0].a = 1.0;\n" +
+                   "    }\n" +
+                   "}\n";
         } else if (DEBUG_FOLIAGE_ALBEDO) {
             body = body.replaceAll("\\bvoid\\s+main\\s*\\(", "void iris_pack_main(");
             // Normal pack fragment, but foliage pixels show the raw albedo (no lighting) — see DEBUG_FOLIAGE_ALBEDO.
