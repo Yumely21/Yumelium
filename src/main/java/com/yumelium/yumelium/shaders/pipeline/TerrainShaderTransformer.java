@@ -202,7 +202,9 @@ public final class TerrainShaderTransformer {
         String body = stripVersion(packVertex);
         body = replaceWord(body, "varying", "out");
         body = substituteVertexBuiltins(body);
-        body = body.replaceAll("(?m)^\\s*attribute\\s+vec4\\s+(mc_Entity|at_midBlock|mc_midTexCoord|at_tangent)\\s*;.*$", "");
+        // Type is \w+, not vec4: BSL declares `attribute vec3 at_midBlock;` (shadow.glsl:204) — a vec4-only match
+        // let it survive and collide with the preamble's own vec4 declaration (C1038, BSL M0 dev run 2026-08-11).
+        body = body.replaceAll("(?m)^\\s*attribute\\s+\\w+\\s+(mc_Entity|at_midBlock|mc_midTexCoord|at_tangent)\\s*;.*$", "");
         body = body.replaceAll("\\bvoid\\s+main\\s*\\(", "void iris_pack_main(");
         return VERTEX_PREAMBLE + WATER_VERTEX_EXTRA + body + WATER_VERTEX_MAIN_WRAPPER;
     }
@@ -392,7 +394,9 @@ public final class TerrainShaderTransformer {
         String body = stripVersion(packVertex);
         body = replaceWord(body, "varying", "out");
         body = substituteVertexBuiltins(body);
-        body = body.replaceAll("(?m)^\\s*attribute\\s+vec4\\s+(mc_Entity|at_midBlock|mc_midTexCoord|at_tangent)\\s*;.*$", "");
+        // Type is \w+, not vec4: BSL declares `attribute vec3 at_midBlock;` (shadow.glsl:204) — a vec4-only match
+        // let it survive and collide with the preamble's own vec4 declaration (C1038, BSL M0 dev run 2026-08-11).
+        body = body.replaceAll("(?m)^\\s*attribute\\s+\\w+\\s+(mc_Entity|at_midBlock|mc_midTexCoord|at_tangent)\\s*;.*$", "");
         body = body.replaceAll("\\bvoid\\s+main\\s*\\(", "void iris_pack_main(");
         return VERTEX_PREAMBLE + body + SHADOW_VERTEX_MAIN_WRAPPER;
     }
@@ -410,7 +414,9 @@ public final class TerrainShaderTransformer {
         // threw "No uniform exists".
         // Strip the pack's OptiFine attribute decls — we declare + synthesize these in the shared preamble instead (their
         // unbound `attribute` form read as 0, so mc_Entity was always 0 → no foliage id, no waving).
-        body = body.replaceAll("(?m)^\\s*attribute\\s+vec4\\s+(mc_Entity|at_midBlock|mc_midTexCoord|at_tangent)\\s*;.*$", "");
+        // Type is \w+, not vec4: BSL declares `attribute vec3 at_midBlock;` (shadow.glsl:204) — a vec4-only match
+        // let it survive and collide with the preamble's own vec4 declaration (C1038, BSL M0 dev run 2026-08-11).
+        body = body.replaceAll("(?m)^\\s*attribute\\s+\\w+\\s+(mc_Entity|at_midBlock|mc_midTexCoord|at_tangent)\\s*;.*$", "");
         body = body.replaceAll("\\bvoid\\s+main\\s*\\(", "void iris_pack_main(");
         return VERTEX_PREAMBLE + body + VERTEX_MAIN_WRAPPER;
     }
