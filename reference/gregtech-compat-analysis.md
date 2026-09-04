@@ -1,8 +1,8 @@
 # GregTech CEu × Yumelium — incompatibility analysis
 
-**Status:** Fix A **shipped and verified in game** (2026-09-04) — the freeze is gone, the world renders with
-shaders on. Two defects remain, both open: **B** (bloom layer) and **C** (GregTech machines and pipes are
-invisible). C was initially assumed to be a consequence of B; it is not — see the section on C.
+**Status:** A, B and C all **shipped and verified in game** (2026-09-04). The freeze is gone, machines and
+pipes render, and GregTech's emissive overlays glow through the shader pack. One unrelated defect found along
+the way is still open — see "block-id mapper races chunk meshing".
 
 **Versions analysed:** `gregtech-2.9.0-beta.jar`, `yumelium-0.1.4.jar`, Cleanroom `0.6.12-alpha`,
 Forge `14.23.5.2864`, CodeChickenLib `3.3.8`, ModularUI `3.1.6`, MixinBooter `11.8`, Fugue `0.22.10`,
@@ -217,7 +217,7 @@ Built from `GregTech_MUI2` with the patch and dropped into the instance as `greg
 `hookDepthTexture` can go back to its default `true` — `DepthTextureUtil:43` now suppresses the hook by
 itself whenever the pipeline is active.
 
-### Fix B — the missing BLOOM layer. Both sides. **Not written.**
+### Fix B — the missing BLOOM layer. Both sides. **Shipped 2026-09-04.**
 
 GregTech's compat for both existing renderers extends that renderer's pass enum:
 
@@ -407,6 +407,115 @@ of the vertex colour, or can suppress the operation wholesale.
 
 C before B. B decorates geometry that C is responsible for producing — bloom on machines that currently do
 not draw at all is not observable.
+
+## How B was actually finished — and the regression A introduced
+
+The design GregTech already had for Vintagium/Nothirium was the wrong shape here, because Yumelium's
+`TerrainRenderPass` is a class rather than an enum. What worked instead was to split the single question
+`Mods.ShadersMod.isModLoaded()` answers into two:
+
+```java
+// gregtech/api/util/ShaderPipelineCompat
+isShaderPackActive()        // "something else owns lighting + post-processing"  -> true for Yumelium
+rendererDrawsBloomLayer()   // "the renderer draws the BLOOM layer itself"       -> true for Yumelium
+```
+
+GregTech keeps skipping its own bloom framebuffer and tickets, but now emits the emissive geometry into the
+real BLOOM layer instead of folding it into CUTOUT, where it was indistinguishable from ordinary quads.
+
+On our side: a `TerrainRenderPass` for the mod-added layer, a `Material` carrying a new emissive bit (bit 6,
+decoded in `chunk_material.glsl`), and a **mode-dependent owner** for the draw — with shaders on GregTech's
+bypass never calls `renderBlockLayer(BLOOM)`, so `SodiumWorldRenderer#drawChunkLayer` appends the pass to the
+solid layer; with shaders off GregTech drives the layer itself and `RENDER_PASS_MAPPINGS` hands it the pass.
+Folding it into both would draw the same geometry twice.
+
+### The regression, and the lesson
+
+Generalising `Mods.ShadersMod` (fix A) was justified by auditing its 11 call sites: ten of them mean "a shader
+pipeline owns lighting, stand down". The eleventh does not. `CTMHooks` uses the flag to mean *"perform the
+OptiFine layer shuffle"*:
+
+```java
+if (Mods.ShadersMod.isModLoaded() && CTMHooks.ENABLE.get() == null) {
+    if (layer == BloomEffectUtil.getBloomLayer()) {
+        return Collections.emptyList();                       // empty the bloom layer
+    } else if (layer == BloomEffectUtil.getEffectiveBloomLayer()) {
+        ... move the bloom quads into THIS layer instead ...
+    }
+}
+```
+
+That only works while the two layers differ. Making `getEffectiveBloomLayer()` return the real bloom layer for
+Yumelium collapsed both branches onto the same layer: the first matched and returned empty, the second became
+unreachable, and the geometry landed nowhere. Both symptoms — no glow *and* the active coil texture never
+changing — came from this one spot, because `CustomTextureBakedModel.getQuads` ends in that hook and the
+active coil model (unlike the inactive one) is wrapped by GregTech's custom-texture system.
+
+Fixed by guarding both `CTMHooks` methods with `!ShaderPipelineCompat.rendererDrawsBloomLayer()`.
+
+**Lesson worth keeping:** auditing call sites for *what value they want* is not enough — `CTMHooks` wanted
+`true` in the sense of "OptiFine is here", not "a shader pipeline is here". A boolean that has accumulated two
+meanings will not survive being generalised on the strength of one of them.
+
+### What the emissive path does NOT do
+
+Three mechanisms were added while the geometry was not yet reaching the shader — a fragment brightness boost, a
+forced full block lightmap, and substituting a light-source id into `mc_Entity.x`. All three were removed once
+the real cause was found; the glow comes from the pack alone. `iris_Emissive` is still passed from the vertex
+to the fragment stage as a hook if a tuned boost is ever wanted.
+
+Remaining known gaps in the custom-render path (`CustomBlockRenderer`, fix C): lighting still comes from
+CodeChickenLib's `LightMatrix` rather than our lighter (see the lighting section above), and no `addSprite`
+call means animated machine textures sit on their first frame.
+
+## Separate defect — block-id mapper races chunk meshing (not GregTech-specific)
+
+Found while instrumenting fix B; **predates this work and is independent of GregTech**. Recorded here because
+that is where the evidence is.
+
+`IrisPipeline` installs the pack's `block.properties` table lazily, during pipeline init:
+
+```java
+BlockRenderer.setBlockIdMapper(null);                      // reset first
+if (blockProps != null) {
+    BlockRenderer.setBlockIdMapper(BlockIdMapper.build(BlockProperties.parse(blockProps)));
+}
+```
+
+Chunk meshing runs on worker threads from the moment the world loads, and `BlockRenderer.blockId` reads that
+static field per quad. Observed in `logs/latest.log`:
+
+```
+19:18:27  [bloom] custom-rendered gregtech:mte ...
+19:18:27  [bloom] MODEL path emitting BLOOM layer for gregtech:wire_coil[...]
+19:18:31  [bloom] MODEL path emitting BLOOM layer for gregtech:white_lamp[...]
+19:18:55  [bloom] emissive mc_Entity id = 10412          <-- mapper only available here
+```
+
+A 24-second window in which sections were meshed with no mapper. Nothing schedules a rebuild when the mapper
+arrives — `IrisPipeline` contains no `reloadRenderer`/`scheduleRebuild` call on that path — so those sections
+keep their fallback ids until something else happens to rebuild them.
+
+### What it costs
+
+Every consumer of `mc_Entity.x` degrades for the affected sections, not just emissive geometry:
+
+- foliage waving and non-directional foliage shading (grass, leaves)
+- light-source voxelisation for the pack's coloured lighting
+- IPBR material classification — the gloss/smoothness that drives deferred reflection on obsidian, ice and
+  metal, which the code comment at the `setBlockIdMapper` call site explicitly calls out as the reason the
+  mapper exists
+
+Switching packs at runtime appears covered: `ShaderController.setEnabled`/`applyOptionChanges` call
+`reloadRenderer()`, which rebuilds. It is the **initial** load that races.
+
+### Fix sketch
+
+Schedule a full terrain rebuild when the mapper transitions from null to non-null (or whenever it changes),
+the same way a pack switch already does. Cheap, and it makes the id table's arrival a defined event rather
+than a race against the meshing threads.
+
+Interim workaround while it is open: moving away and back rebuilds the sections with the ids present.
 
 ## Reproduction
 

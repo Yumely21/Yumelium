@@ -33,6 +33,7 @@ import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.BlockRenderLayer;
 import net.minecraft.util.math.AxisAlignedBB;
 import net.minecraft.util.math.MathHelper;
+import com.yumelium.yumelium.shaders.pipeline.IrisPipeline;
 import net.minecraftforge.client.MinecraftForgeClient;
 import org.joml.FrustumIntersection;
 import org.joml.Matrix4f;
@@ -41,6 +42,7 @@ import org.lwjgl.BufferUtils;
 import org.lwjgl.opengl.GL11;
 
 import java.nio.FloatBuffer;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
@@ -274,6 +276,18 @@ public class SodiumWorldRenderer {
         }
 
         List<TerrainRenderPass> passes = DefaultTerrainRenderPasses.RENDER_PASS_MAPPINGS.get(renderLayer);
+
+        // The mod-added BLOOM pass (GregTech's emissive overlay). With the shader pipeline active GregTech's bloom
+        // bypass early-returns, so it never calls renderBlockLayer(BLOOM) and this is the only opportunity to draw the
+        // geometry — ride along with the solid layer. With shaders off GregTech drives the layer itself through its own
+        // bloom framebuffer, and RENDER_PASS_MAPPINGS hands it the pass directly, so we must NOT draw it twice.
+        if (passes != null
+                && renderLayer == BlockRenderLayer.SOLID
+                && DefaultTerrainRenderPasses.BLOOM != null
+                && IrisPipeline.instance().isEnabled()) {
+            passes = new ArrayList<>(passes);
+            passes.add(DefaultTerrainRenderPasses.BLOOM);
+        }
 
         if (passes != null) {
             ChunkRenderMatrices matrices = createRenderMatrices();

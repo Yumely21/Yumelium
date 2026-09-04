@@ -15,6 +15,15 @@ public class DefaultMaterials {
     public static final Material WATER = new Material(DefaultTerrainRenderPasses.TRANSLUCENT, AlphaCutoffParameter.ZERO, true, true);
 
     /**
+     * The mod-added BLOOM layer (GregTech's emissive machine/coil overlay), or null when no mod added that layer.
+     * Same parameters as {@link #CUTOUT} — the glow comes from the geometry itself (GregTech's own
+     * {@code RenderUtil.makeEmissive} gives those quads a full lightmap and no diffuse shading), so this material
+     * needs no special flag of its own; it exists to route the layer to its render pass.
+     */
+    public static final Material BLOOM = DefaultTerrainRenderPasses.BLOOM == null ? null
+            : new Material(DefaultTerrainRenderPasses.BLOOM, AlphaCutoffParameter.ONE_TENTH, false);
+
+    /**
      * @return whether this layer has a render pass behind it. Mods can append constants to {@code BlockRenderLayer}
      *         (GregTech adds BLOOM for its emissive overlay pass), and a block will happily claim one via
      *         {@code canRenderInLayer}. Callers must skip unmapped layers rather than hand them to
@@ -29,7 +38,7 @@ public class DefaultMaterials {
             case TRANSLUCENT:
                 return true;
             default:
-                return false;
+                return BLOOM != null && layer == DefaultTerrainRenderPasses.BLOOM_LAYER;
         }
     }
 
@@ -44,6 +53,9 @@ public class DefaultMaterials {
             case TRANSLUCENT:
                 return TRANSLUCENT;
             default:
+                if (BLOOM != null && layer == DefaultTerrainRenderPasses.BLOOM_LAYER) {
+                    return BLOOM;
+                }
                 throw new IllegalArgumentException("No material mapping exists for " + layer);
         }
     }

@@ -4,6 +4,7 @@ import me.jellysquid.mods.sodium.client.SodiumClientMod;
 import me.jellysquid.mods.sodium.client.model.quad.properties.ModelQuadFacing;
 import me.jellysquid.mods.sodium.client.render.chunk.compile.ChunkBuildBuffers;
 import me.jellysquid.mods.sodium.client.render.chunk.compile.buffers.ChunkModelBuilder;
+import me.jellysquid.mods.sodium.client.render.chunk.terrain.DefaultTerrainRenderPasses;
 import me.jellysquid.mods.sodium.client.render.chunk.terrain.material.DefaultMaterials;
 import me.jellysquid.mods.sodium.client.render.chunk.terrain.material.Material;
 import me.jellysquid.mods.sodium.client.render.chunk.vertex.format.ChunkVertexEncoder;
@@ -23,6 +24,8 @@ import org.lwjgl.opengl.GL11;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -45,17 +48,27 @@ import java.util.concurrent.ConcurrentHashMap;
 public class CustomBlockRenderer {
 
     /**
-     * Vanilla's four layers, in the order vanilla chunk rebuilds visit them. Listed explicitly rather than taken from
-     * {@code BlockRenderLayer.values()}: GregTech appends a fifth constant (BLOOM) to that enum, and we have no render
-     * pass mapped to it — {@code DefaultMaterials.forRenderLayer} would throw. Handing GregTech its bloom layer is
-     * fix B, and it belongs behind a real mapping, not here.
+     * Vanilla's four layers, in the order vanilla chunk rebuilds visit them, plus the mod-added BLOOM layer when a pass
+     * backs it. Built explicitly rather than from {@code BlockRenderLayer.values()}: a mod can append a layer we have
+     * no pass for, and {@code DefaultMaterials.forRenderLayer} would throw on it.
      */
-    private static final BlockRenderLayer[] LAYERS = {
-            BlockRenderLayer.SOLID,
-            BlockRenderLayer.CUTOUT_MIPPED,
-            BlockRenderLayer.CUTOUT,
-            BlockRenderLayer.TRANSLUCENT
-    };
+    private static final BlockRenderLayer[] LAYERS = buildLayers();
+
+    private static BlockRenderLayer[] buildLayers() {
+        List<BlockRenderLayer> layers = new ArrayList<>(List.of(
+                BlockRenderLayer.SOLID,
+                BlockRenderLayer.CUTOUT_MIPPED,
+                BlockRenderLayer.CUTOUT,
+                BlockRenderLayer.TRANSLUCENT));
+
+        // The mod-added BLOOM layer carries GregTech's emissive machine overlay. Included only when a render pass
+        // actually backs it, so an unmapped mod layer can never reach DefaultMaterials.forRenderLayer.
+        BlockRenderLayer bloom = DefaultTerrainRenderPasses.BLOOM_LAYER;
+        if (bloom != null && DefaultMaterials.isMapped(bloom)) {
+            layers.add(bloom);
+        }
+        return layers.toArray(new BlockRenderLayer[0]);
+    }
 
     /** {@code DefaultVertexFormats.BLOCK}: POSITION_3F, COLOR_4UB, TEX_2F, TEX_2S(lightmap). */
     private static final int STRIDE = 28;
