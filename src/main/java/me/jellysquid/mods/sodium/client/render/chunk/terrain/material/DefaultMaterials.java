@@ -14,6 +14,25 @@ public class DefaultMaterials {
     // grayscale in the shader before the biome tint is applied — the 1.13 way, enabling per-biome (e.g. swamp) water.
     public static final Material WATER = new Material(DefaultTerrainRenderPasses.TRANSLUCENT, AlphaCutoffParameter.ZERO, true, true);
 
+    /**
+     * @return whether this layer has a render pass behind it. Mods can append constants to {@code BlockRenderLayer}
+     *         (GregTech adds BLOOM for its emissive overlay pass), and a block will happily claim one via
+     *         {@code canRenderInLayer}. Callers must skip unmapped layers rather than hand them to
+     *         {@link #forRenderLayer} — the block's real geometry is drawn on its base layer regardless, so skipping
+     *         costs only the mod's overlay. Mapping BLOOM onto a real pass is fix B in the GregTech compat notes.
+     */
+    public static boolean isMapped(BlockRenderLayer layer) {
+        switch (layer) {
+            case SOLID:
+            case CUTOUT:
+            case CUTOUT_MIPPED:
+            case TRANSLUCENT:
+                return true;
+            default:
+                return false;
+        }
+    }
+
     public static Material forRenderLayer(BlockRenderLayer layer) {
         switch (layer) {
             case SOLID:
