@@ -80,6 +80,17 @@ public class CustomBlockRenderer {
     /** Blocks whose custom renderer threw; reported once each so a broken mod does not spam every rebuild. */
     private static final Set<String> FAILED = ConcurrentHashMap.newKeySet();
 
+    /**
+     * Set while a custom renderer is drawing into {@link #scratch}. CodeChickenLib's {@code LightMatrix} consults this
+     * (see {@code mixin.ccl.MixinLightMatrix}) so the vertex colour it produces follows the same convention as the rest
+     * of our terrain; nothing else about CCL rendering is affected.
+     */
+    private static final ThreadLocal<Boolean> CAPTURING = new ThreadLocal<>();
+
+    public static boolean isCapturing() {
+        return CAPTURING.get() != null;
+    }
+
     private final BufferBuilder scratch = new BufferBuilder(0x4000);
     private final ChunkVertexEncoder.Vertex[] quad = ChunkVertexEncoder.Vertex.uninitializedQuad();
 
@@ -133,6 +144,7 @@ public class CustomBlockRenderer {
         this.scratch.setTranslation(-originX, -originY, -originZ);
 
         boolean drew;
+        CAPTURING.set(Boolean.TRUE);
         try {
             drew = dispatcher.renderBlock(state, pos, slice, this.scratch);
         } catch (Throwable t) {
@@ -143,6 +155,8 @@ public class CustomBlockRenderer {
                         + " at " + pos + " (layer " + layer + ") — block will not be rendered", t);
             }
             drew = false;
+        } finally {
+            CAPTURING.remove();
         }
 
         this.scratch.setTranslation(0.0D, 0.0D, 0.0D);
@@ -171,9 +185,10 @@ public class CustomBlockRenderer {
         ByteOrder order = data.order();
         data.order(ByteOrder.LITTLE_ENDIAN);
 
-        // The pack identifies blocks by mc_Entity.x; without it GregTech machines reach the shader unclassified.
-        var mapper = BlockRenderer.getBlockIdMapper();
-        int bid = mapper == null ? 0 : mapper.idFor(state);
+        // The pack identifies blocks by mc_Entity.x. Use the shared classifier rather than the raw table lookup: it
+        // carries the fallbacks (notably the pack's generic-solid id for unmapped opaque blocks), without which every
+        // GregTech machine would reach the pack as id 0 — which it reads as air, not as a solid material.
+        int bid = BlockRenderer.blockId(state);
 
         try {
             for (int base = 0; base + 4 <= vertexCount; base += 4) {

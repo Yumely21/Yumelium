@@ -464,9 +464,76 @@ forced full block lightmap, and substituting a light-source id into `mc_Entity.x
 the real cause was found; the glow comes from the pack alone. `iris_Emissive` is still passed from the vertex
 to the fragment stage as a hook if a tuned boost is ever wanted.
 
-Remaining known gaps in the custom-render path (`CustomBlockRenderer`, fix C): lighting still comes from
-CodeChickenLib's `LightMatrix` rather than our lighter (see the lighting section above), and no `addSprite`
-call means animated machine textures sit on their first frame.
+Remaining known gap in the custom-render path (`CustomBlockRenderer`, fix C): no `addSprite` call, so animated
+machine textures sit on their first frame. The lighting gap is closed — see below.
+
+## Closing the lighting gap — what actually worked
+
+The sketch above (neutralise `LightMatrix`, relight with our own lighter) turned out to be more than the problem
+needed. Two smaller defects were doing the damage, and both were ours.
+
+**Symptom:** with a pack active, GregTech machines and hatches rendered darker than the casing beside them;
+with shaders off the two matched exactly. That last fact is what made it tractable — anything that renders the
+same in both modes (the lightmap, for instance) could be ruled out immediately, since only the pack consumes
+the extra per-vertex attributes.
+
+### 1. `mc_Entity` was left at 0
+
+`CustomBlockRenderer` did a raw table lookup:
+
+```java
+int bid = mapper == null ? 0 : mapper.idFor(state);   // 0 for every modded block
+```
+
+`BlockRenderer.blockId` does much more — light-source ids, foliage categories, and crucially the pack's own
+generic-solid id for unmapped opaque blocks, without which the pack reads them as **air** rather than as a solid
+material. Casings got that id; machines got 0. Fixed by extracting `BlockRenderer.blockId(IBlockState)` and
+calling it from both paths instead of keeping a half-copy.
+
+### 2. CodeChickenLib bakes face shading the pack applies again
+
+`LightMatrix` is in the vertex pipeline of every CCL renderer, and it does two things Sodium's own path does
+differently under a shader pack:
+
+```java
+ao[side][corner] = interpAO(samples...) * sideao[side];   // face shade folded into the AO table
+state.colour     = ColourRGBA.multiplyC(state.colour, ao); // AO multiplied into RGB
+```
+
+Sodium switches to the LEGACY/OptiFine convention when the pipeline runs — RGB carries the tint only, alpha
+carries AO, and the pack derives face shading from the normal (`ShaderModBridge.emulateLegacyColorBrightnessFormat`).
+CCL knows nothing of that, so its geometry was shaded twice.
+
+`mixin/ccl/MixinLightMatrix` brings it into line with two redirects, both gated on *"we are capturing for a chunk
+mesh"* **and** *"the pipeline is active"*, so ordinary CCL rendering and the whole no-shader path are untouched:
+
+- the `sideao` lookup in `interp` returns all ones — face shading belongs to the pack;
+- the `multiplyC` call in `operate` writes AO into alpha instead of multiplying it into RGB.
+
+Targeted by name (`@Mixin(targets = ...)`) so no CodeChickenLib dependency is added, in its own late config queued
+only when that mod is loaded.
+
+### Two traps in this area, both worth remembering
+
+**A failure inside a CCL renderer does not surface as an exception.**
+`CCBlockRendererDispatcher#renderBlock` catches `Throwable` itself (`ProxyClient.catchBlockRenderExceptions`) and
+returns `false`. `CustomBlockRenderer` then sees "drew nothing" and emits an empty mesh, so the block simply
+vanishes — no crash, and its own `catch` never fires. When a CCL-rendered block goes invisible, assume an
+exception inside it before assuming missing geometry, and check the log for the trace CCL prints itself.
+
+**`LightMatrix.sideao` is not six long.**
+The obvious reading — one factor per cube face — is wrong; CCL indexes it with extended side ids (connected
+geometry such as pipes uses the higher ones), and its static initialiser writes at least index 12. A hardcoded
+six-element stand-in threw `ArrayIndexOutOfBoundsException` inside `interp`, which by the trap above showed up as
+invisible pipes while machines kept working, since their side ids stay in 0..5. Size any replacement from
+`sideao.length` at runtime.
+
+### Why the order of discovery mattered
+
+Fixing only the colour convention produced *no visible change at all* — which looked like a refutation, but was
+really the face-shade term still double-applying through the alpha channel instead of RGB. The giveaway was that
+the mismatch vanished on the brightest face (`sideao == 1.0`) and grew on the others. A partial fix that changes
+nothing visible is not evidence that the diagnosis is wrong.
 
 ## Separate defect — block-id mapper races chunk meshing (not GregTech-specific)
 
