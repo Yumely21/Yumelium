@@ -4,6 +4,7 @@ import com.yumelium.yumelium.compat.SkinLayersDecayCompat;
 import net.minecraft.client.entity.AbstractClientPlayer;
 import net.minecraft.client.renderer.GlStateManager;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
@@ -21,7 +22,13 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * BEFORE the vanilla layer list containing this decay layer (bytecode-verified order — the first port assumed
  * the opposite and consumed a stale alpha).</p>
  */
-@Mixin(targets = "thebetweenlands.client.handler.DecayRenderHandler$LayerDecay")
+// @Pseudo: the Betweenlands class is not on the compile classpath (the Mixin annotation processor would
+// reject the string target otherwise). At runtime this config is only queued when Betweenlands is loaded.
+// remap = false: the hooked method is LayerDecay's SPECIALIZED doRenderLayer(AbstractClientPlayer, ...) —
+// only the synthetic (EntityLivingBase, ...) bridge carries the SRG name, so this one keeps its MCP name in
+// production too. An @At that points at a MINECRAFT member opts back in with remap = true (refmap entry).
+@Pseudo
+@Mixin(targets = "thebetweenlands.client.handler.DecayRenderHandler$LayerDecay", remap = false)
 public class MixinLayerDecaySkinLayers {
 
     @Inject(method = "doRenderLayer(Lnet/minecraft/client/entity/AbstractClientPlayer;FFFFFFF)V",
@@ -34,7 +41,7 @@ public class MixinLayerDecaySkinLayers {
 
     @Redirect(method = "doRenderLayer(Lnet/minecraft/client/entity/AbstractClientPlayer;FFFFFFF)V",
             at = @At(value = "INVOKE",
-                    target = "Lnet/minecraft/client/renderer/GlStateManager;color(FFFF)V"),
+                    target = "Lnet/minecraft/client/renderer/GlStateManager;color(FFFF)V", remap = true),
             require = 2)
     private void yumelium$captureDecayAlpha(float red, float green, float blue, float alpha) {
         GlStateManager.color(red, green, blue, alpha);

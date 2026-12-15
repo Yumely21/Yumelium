@@ -235,11 +235,36 @@ public final class IrisPipeline {
     private com.yumelium.yumelium.shaders.pack.CustomUniforms packCustomUniforms =
             com.yumelium.yumelium.shaders.pack.CustomUniforms.empty();
 
-    /** Custom-uniform names whose upload stays with the hand-tuned machinery in setSceneUniforms (two smoothing
-     * implementations must never fight over one uniform), plus the natively-fed framemod pair. */
+    /** The host side of the custom-uniform vocabulary (see fillCustomUniformInputs). Lives for the pipeline's
+     * lifetime: names only ever accumulate, values are refreshed once per frame. */
+    private final com.yumelium.yumelium.shaders.pack.CustomUniforms.Inputs customUniformInputs =
+            new com.yumelium.yumelium.shaders.pack.CustomUniforms.Inputs();
+    /** The world the BIOME_* constants in {@link #customUniformInputs} were last read for (weak: never pins a world). */
+    private java.lang.ref.WeakReference<net.minecraft.world.World> customUniformConstantsWorld;
+
+    /**
+     * Pack custom-uniform names whose UPLOAD stays with setSceneUniforms' hand-fed value. Rule: a name the pipeline
+     * already feeds — and that has been verified in-game that way — is never handed to the engine just because a
+     * pack (re)defines it as a custom uniform; two implementations must not fight over one uniform. The engine
+     * still evaluates these (their smooth() state has to keep running for anything that reads them), only the
+     * upload is skipped. Every name here must have a hand upload in setSceneUniforms.
+     */
     private static final java.util.Set<String> ENGINE_UPLOAD_EXCLUDE = new java.util.HashSet<>(java.util.Arrays.asList(
+            // The smoothed weather / eye-brightness family (updateWeatherSmoothing: fade times read from the pack).
             "rainFactor", "thunderFactor", "inRainy", "inDry", "inSnowy", "eyeBrightnessM", "eyeBrightnessM2",
-            "framemod8", "framemod2"));
+            // Natively fed frame counters.
+            "framemod8", "framemod2",
+            // Complementary r5.10 turned frameTimeSmooth into a custom uniform (smooth(5, frameTime, 5, 5)). The
+            // hand value stays authoritative: the pack DIVIDES by it, and the engine's copy once overwrote it with 0.
+            "frameTimeSmooth",
+            // Dimension-derived on this host (1.12.2 has one End biome and one Nether biome); the pack's biome-list
+            // definitions name 1.13+/1.16+ biomes that do not exist here.
+            "inVanillaEnd", "inNetherWastes", "inCrimsonForest", "inWarpedForest", "inBasaltDeltas", "inSoulValley",
+            // No End-flash events on this host — pinned to 0 next to its non-zero direction vector (NaN guard).
+            "endFlashIntensityM",
+            // The real water surface above the eye (gatherWorldState scans for it) rather than the pack's
+            // "eye altitude when it entered the water" trap; and a plain max() the host computes itself.
+            "waterAltitude", "maxBlindnessDarkness"));
 
     // GL sampler object bound to TEXTURE_ATLAS_UNIT (the WSR textureAtlas): forces the reflection's atlas reads to a
     // capped mip so a grazing-angle (huge lod) reflection can't sample a coarse mip whose texels average across sprite
@@ -855,6 +880,12 @@ public final class IrisPipeline {
     private int frameCounter;
     private float rainStrength;
     private int eyeBiomeId; // 1.12.2 registry id of the biome at the eye — the custom-uniform `biome` input
+    // The rest of the eye biome as custom-uniform expressions see it (BiomeVocabulary): `biome_category`,
+    // `biome_precipitation` (0 none / 1 rain / 2 snow — the same test as inRainy/inSnowy/inDry), `temperature`, `rainfall`.
+    private int eyeBiomeCategory;
+    private int eyeBiomePrecipitation;
+    private float eyeBiomeTemperature = 0.5F;
+    private float eyeBiomeRainfall = 0.5F;
     private float thunderStrength;
     // inRainy: 1 when the camera's biome has RAIN precipitation (not snow/none), else 0. Complementary's `inRainy` is an
     // OptiFine custom uniform (smooth(if(in(biome_precipitation,1),1,0),...)) we must supply ourselves — the rain-puddle
@@ -903,6 +934,17 @@ public final class IrisPipeline {
         }
     }
 
+    /**
+     * A shaders.properties {@code smooth(id, value, fadeUp, fadeDown)} time is NOT a half-life: Iris halves the
+     * remaining distance every {@code fade × 0.1} seconds ({@code SmoothFloat: computeDecay(halfLife * 0.1F)}, read
+     * from the Iris source 2026-12-14), so the value has effectively arrived after {@code fade} seconds. Until that
+     * day the hand-fed family (rainFactor, thunderFactor, inRainy/inDry/inSnowy, eyeBrightnessM/M2) passed the fade
+     * time straight in as the half-life and eased TEN times slower than the pack on Iris — cave fog lingering ~16 s
+     * after leaving a cave instead of under 2 s, biome atmosphere taking a minute to turn at a border. Set to 1 to
+     * get the old timing back for an A/B. (The custom-uniform engine applies the same factor: CustomUniforms.Smoother.)
+     */
+    private static final float SMOOTH_FADE_TO_HALF_LIFE = 0.1F;
+
     private final Smoothed wetnessSmoother = new Smoothed();
     private final Smoothed rainFactorSmoother = new Smoothed();
     private final Smoothed thunderFactorSmoother = new Smoothed();
@@ -938,9 +980,11 @@ public final class IrisPipeline {
     // Parsed from the compiled program source at init; these are the OptiFine defaults until then.
     private float wetnessHalflifeTicks = 600.0F;
     private float drynessHalflifeTicks = 200.0F;
-    // shaders.properties `smooth(<id>, <value>, <fadeUp>, <fadeDown>)` fade times, in SECONDS, read from the PREPROCESSED
-    // properties (parseWeatherTimings) so the live #if branch decides — NOT the RAIN_FADE_TIMER option, which only applies
-    // under `#if IRIS_VERSION >= 10800` (a branch we deliberately don't take). These drive the ATMOSPHERE, not the ground.
+    // shaders.properties `smooth(<id>, <value>, <fadeUp>, <fadeDown>)` FADE TIMES (ten half-lives each — see
+    // SMOOTH_FADE_TO_HALF_LIFE), read from the PREPROCESSED properties (parseWeatherTimings) so the live #if branch
+    // decides. Exception: rain/thunder take the pack's RAIN_FADE_TIMER option when it has one, because the branch that
+    // would carry it (`#if IRIS_VERSION >= 10800`) is one we deliberately don't take. These drive the ATMOSPHERE, not
+    // the ground.
     private float rainFadeUpSeconds = 3.0F;
     private float rainFadeDownSeconds = 3.0F;
     private float thunderFadeUpSeconds = 3.0F;
@@ -1437,10 +1481,17 @@ public final class IrisPipeline {
         if (p == null) {
             return null;
         }
+        // The ACTIVE pack's custom uniforms are fed by the engine loop in setSceneUniforms. Asked from the live engine
+        // rather than added to the static PROVIDED_UNIFORMS, which is never pruned and would keep vouching for a
+        // previous pack's names after a pack switch.
+        java.util.Set<String> engineFed = new java.util.HashSet<>();
+        for (com.yumelium.yumelium.shaders.pack.CustomUniforms.Value u : INSTANCE.packCustomUniforms.values()) {
+            engineFed.add(u.name);
+        }
         java.util.List<String> misses = new java.util.ArrayList<>();
         for (String name : p.activeUniforms()) {
             String base = name.endsWith("[0]") ? name.substring(0, name.length() - 3) : name;
-            if (base.startsWith("gl_") || PROVIDED_UNIFORMS.contains(base)) {
+            if (base.startsWith("gl_") || PROVIDED_UNIFORMS.contains(base) || engineFed.contains(base)) {
                 continue; // fixed-function builtin (compat profile provides it) or already fed
             }
             misses.add(base);
@@ -1685,6 +1736,28 @@ public final class IrisPipeline {
     /** Counter for the numbered VL source dumps. */
     private int vlDumpCounter;
 
+    /** Master switch for the unloaded-world VL rewrites below. Bisected OFF once (2026-08-03) against the overworld
+     * "double shadows + de-blued water" report — symptoms persisted, so the rewrite is exonerated (they were
+     * leftover test settings: SHADOW_QUALITY=0 disables colored shadows = water transmission AND simplifies shadow
+     * filtering). Back ON — it is the decay-pit phantom-beam fix. */
+    private static final boolean VL_UNLOADED_FIX = true;
+
+    /**
+     * Include-guarded GLSL declarations of the two gate uniforms that {@link #fixVlEmptyTexel} and
+     * {@link #fixGbuffersShadowVerdict} inject. The guard is evaluated by the GLSL PREPROCESSOR, which is the only
+     * thing that knows whether a copy is live: a Java {@code contains()} check cannot tell live text from a
+     * preprocessor-dead include (the 2026-08-04 vanilla-water regression), and declaring unconditionally breaks as
+     * soon as one program carries BOTH injection sites live — which Complementary r5.10 made true for the End's
+     * gbuffers_water (reflectionBackground now includes volumetricLight under {@code END && GBUFFERS_WATER}, next
+     * to mainLighting's DoLighting). A guard inside dead text defines nothing, so the live copy still declares;
+     * two live copies declare once. The leading newline keeps the directives at the start of a line wherever the
+     * anchor sits.
+     */
+    private static final String YL_DECL_UNDERGROUND_Y =
+            "\n#ifndef YL_DECL_UNDERGROUND_Y\n#define YL_DECL_UNDERGROUND_Y\nuniform float yl_UndergroundSurfaceY;\n#endif\n";
+    private static final String YL_DECL_EYE_SKY_RAW =
+            "\n#ifndef YL_DECL_EYE_SKY_RAW\n#define YL_DECL_EYE_SKY_RAW\nuniform float yl_EyeSkylightRaw;\n#endif\n";
+
     /**
      * VL march, EMPTY shadow texels (source rewrite; the pack on disk is untouched). To the pack, a shadow-map texel
      * at clear depth 1.0 means "nothing between here and the sun" = fully sunlit — correct for genuine sky columns,
@@ -1702,12 +1775,6 @@ public final class IrisPipeline {
      * Anchored on the march's compare line right after the {@code 28A3DK6} texelFetch; {@code eyeBrightnessM} is in
      * scope by construction (the same function's far-field branch reads it). Loud warn on anchor miss.</p>
      */
-    /** Master switch for the unloaded-world VL rewrites below. Bisected OFF once (2026-08-03) against the overworld
-     * "double shadows + de-blued water" report — symptoms persisted, so the rewrite is exonerated (they were
-     * leftover test settings: SHADOW_QUALITY=0 disables colored shadows = water transmission AND simplifies shadow
-     * filtering). Back ON — it is the decay-pit phantom-beam fix. */
-    private static final boolean VL_UNLOADED_FIX = true;
-
     private String fixVlEmptyTexel(String source) {
         if (!VL_UNLOADED_FIX || source == null || !source.contains("GetVolumetricLight")) {
             return source; // program doesn't inline volumetricLight.glsl — not a miss
@@ -1798,7 +1865,7 @@ public final class IrisPipeline {
                         + " if (yl_UndergroundSurfaceY > -100000.0) volumetricLight.rgb *= eyeBrightnessM;"
                         + " // [yumelium] small-rd eye gate: an eye in darkness cannot see sunlit fog");
         replaced = replaced.replace("vec4 GetVolumetricLight(inout float vlFactor",
-                "uniform float yl_UndergroundSurfaceY;\nvec4 GetVolumetricLight(inout float vlFactor");
+                YL_DECL_UNDERGROUND_Y + "vec4 GetVolumetricLight(inout float vlFactor");
         if (!this.vlEmptyTexelLogged) {
             this.vlEmptyTexelLogged = true;
             log("VL empty-shadow-texel + underground-gate rewrite applied (unloaded world no longer reads as sunlit)");
@@ -1825,7 +1892,8 @@ public final class IrisPipeline {
      * {@code eyeBrightnessM} — armed only at small rd (the uniform parks at −1e6 otherwise = strict no-op), and a
      * daylight eye multiplies by ≈1. Both uniforms already reach every DoLighting program (setSceneUniforms via
      * applyTerrainUniforms for chunk programs, useItemLitProgram/hand/textured for immediate-mode); only the GLSL
-     * declaration is injected, contains()-guarded against fixVlEmptyTexel's copy.</p>
+     * declaration is injected, behind the same preprocessor include guard fixVlEmptyTexel's copy uses
+     * ({@link #YL_DECL_UNDERGROUND_Y}).</p>
      *
      * <p>DIAG MODE (one build, two behaviours): while debug_logging is ON at pipeline-compile time the GATE is
      * replaced by TINTS — underground fragments whose RAW verdict stayed LIT go pure GREEN in gbuffers_terrain,
@@ -1834,22 +1902,23 @@ public final class IrisPipeline {
      * in-game — a single-variable A/B with no rebuild.</p>
      *
      * <p>Anchored on {@code DoLighting} itself so it only ever touches gbuffers programs: composite/composite1
-     * contain GetVolumetricLight (whose fixVlEmptyTexel-injected declaration would collide) but never DoLighting.</p>
+     * contain GetVolumetricLight but never DoLighting.</p>
      */
     private String fixGbuffersShadowVerdict(String source) {
         if (!SUN_LEAK_GATE || source == null || !source.contains("void DoLighting(inout vec4 color")) {
             return source;
         }
-        // Declarations are injected UNCONDITIONALLY. A contains() guard here was the 2026-08-04 vanilla-water
-        // regression: gbuffers_water's source DOES contain "uniform float yl_UndergroundSurfaceY;" — but only as
-        // TEXT inside reflectionBackground's `#if defined END && defined COMPOSITE` preprocessor-DEAD region
-        // (fixVlEmptyTexel rewrites it there without an anchor miss) — so the guard skipped the live declaration
-        // and the gate referenced an undeclared uniform: gbuffers_water failed to compile (C1503) and water fell
-        // back to the terrain program. No program has a LIVE duplicate to guard against: composite/composite1
-        // (live fixVlEmptyTexel declarations) contain GetVolumetricLight but never DoLighting, and this method
-        // runs exactly once per source.
+        // The declarations are always injected, each behind a PREPROCESSOR include guard (YL_DECL_*). Both simpler
+        // schemes have failed in the field:
+        //  - a Java contains() check (2026-08-04, the vanilla-water regression): gbuffers_water's source DID contain
+        //    "uniform float yl_UndergroundSurfaceY;" — as text inside a preprocessor-DEAD region that fixVlEmptyTexel
+        //    had rewritten — so the live declaration was skipped, the gate referenced an undeclared uniform (C1503)
+        //    and water fell back to the terrain program;
+        //  - unconditional injection (2026-12-14, Complementary r5.10): the End's gbuffers_water now carries
+        //    fixVlEmptyTexel's copy LIVE next to this one — two declarations, C1038, same fallback.
+        // Only the GLSL preprocessor knows which copy is live, so it is the one that decides.
         String replaced = source.replace("void DoLighting(inout vec4 color",
-                "uniform float yl_UndergroundSurfaceY;\nuniform float yl_EyeSkylightRaw;\nvoid DoLighting(inout vec4 color");
+                YL_DECL_UNDERGROUND_Y + YL_DECL_EYE_SKY_RAW + "void DoLighting(inout vec4 color");
         String verdict = "shadowMult *= GetShadow(shadowPos, lightmap.y, offset, shadowSamples, leaves, playerPos);";
         boolean tintMode = me.jellysquid.mods.sodium.client.SodiumClientMod.debugLogs();
         if (!tintMode) {
@@ -2433,7 +2502,8 @@ public final class IrisPipeline {
      * {@code #if} branches, and substitutes option macros into the directive values — i.e. exactly the directives that
      * are ACTUALLY live for this build. Resolving the conditionals matters: e.g. rainFactor is declared twice, under
      * {@code #if IRIS_VERSION >= 10800} (RAIN_FADE_TIMER) and {@code #else} (a literal 3), and we deliberately do NOT
-     * define IRIS_VERSION >= 10800 — so the 3-second branch is the live one. Empty map if unreadable.
+     * define IRIS_VERSION >= 10800 — so the literal-3 branch is the live one HERE (parseWeatherTimings then applies
+     * the RAIN_FADE_TIMER option itself, so that is not the effective fade). Empty map if unreadable.
      */
     private java.util.Map<String, String> resolvedProperties(ShaderPack pack) {
         try {
@@ -2733,8 +2803,12 @@ public final class IrisPipeline {
                 // Custom images (Colored Lighting / WSR voxel + floodfill + wsr textures + SSBOs). Empty unless the pack's
                 // COLORED_LIGHTING option is > 0; when present, allocate the GL textures/buffers up front.
                 this.customImages = buildCustomImages(pack);
-                this.packCustomUniforms =
-                        com.yumelium.yumelium.shaders.pack.CustomUniforms.parse(resolvedProperties(pack));
+                // Register the expression vocabulary BEFORE parsing: the engine links identifiers statically, and a
+                // name that is not in the table by then drops the definition that reads it.
+                com.yumelium.yumelium.shaders.pack.BiomeVocabulary.registerConstants(this.customUniformInputs);
+                fillCustomUniformInputs(this.customUniformInputs);
+                this.packCustomUniforms = com.yumelium.yumelium.shaders.pack.CustomUniforms.parse(
+                        resolvedProperties(pack), this.customUniformInputs);
                 this.customImages.allocate();
                 // Register the pack's custom image/sampler names as provided, so the UNIFORM MISS report below doesn't
                 // flag the ones customImages.bindTo feeds dynamically — and DOES flag anything genuinely unbound.
@@ -3331,11 +3405,11 @@ public final class IrisPipeline {
         if (!this.skyMatricesCaptured) {
             this.skyMatricesCaptured = true;
             this.matrixReadback.clear();
-            GL11.glGetFloat(GL11.GL_MODELVIEW_MATRIX, this.matrixReadback);
+            GL11.glGetFloatv(GL11.GL_MODELVIEW_MATRIX, this.matrixReadback);
             this.skyModelView.set(this.matrixReadback);
             this.skyModelView.invert(this.skyModelViewInverse);
             this.matrixReadback.clear();
-            GL11.glGetFloat(GL11.GL_PROJECTION_MATRIX, this.matrixReadback);
+            GL11.glGetFloatv(GL11.GL_PROJECTION_MATRIX, this.matrixReadback);
             this.skyProjection.set(this.matrixReadback);
             this.skyProjection.invert(this.skyProjectionInverse);
         }
@@ -3445,8 +3519,8 @@ public final class IrisPipeline {
      * for its wet look — it reads {@code wetness} (which OptiFine/Iris smooth using the pack's
      * {@code const float wetnessHalflife/drynessHalflife}) and the {@code smooth(...)} custom uniforms
      * {@code rainFactor}/{@code thunderFactor}/{@code inRainy} declared in shaders.properties. Feeding those the raw
-     * value made the wet-ground reflection appear/vanish the instant the weather changed instead of easing over the
-     * pack's RAIN_FADE_TIMER (and the ground drying over the halflife).
+     * value made the wet-ground reflection and the rain atmosphere snap the instant the weather changed, instead of
+     * the ground wetting/drying over the halflife (wetness) and the atmosphere easing over the smooth() fade time.
      */
     private void updateWeatherSmoothing() {
         float now = (System.nanoTime() - this.startNanos) / 1.0e9F;
@@ -3459,24 +3533,26 @@ public final class IrisPipeline {
         // wetness: OptiFine semantics — halflives are in TICKS, so convert dt to ticks (20/s).
         this.wetness = this.wetnessSmoother.update(this.rainStrength, dt * 20.0F,
                 this.wetnessHalflifeTicks, this.drynessHalflifeTicks);
-        // smooth(...) custom uniforms: fade times in SECONDS, taken from the live shaders.properties directives. These are
-        // the FAST ones (3 s) — they drive the atmosphere (clouds/sky/fog/rain), which should track the weather promptly.
-        // Only `wetness` above is slow, and it alone controls how the wet-ground reflection eases in and out.
+        // smooth(...) custom uniforms: fade times taken from the live shaders.properties directives and converted to
+        // half-lives (SMOOTH_FADE_TO_HALF_LIFE). These are the FAST ones — they drive the atmosphere (clouds/sky/fog/
+        // rain), which should track the weather promptly. Only `wetness` above is slow, and it alone controls how the
+        // wet-ground reflection eases in and out.
+        final float h = SMOOTH_FADE_TO_HALF_LIFE;
         this.rainFactor = this.rainFactorSmoother.update(this.rainStrength, dt,
-                this.rainFadeUpSeconds, this.rainFadeDownSeconds);
+                this.rainFadeUpSeconds * h, this.rainFadeDownSeconds * h);
         this.thunderFactor = this.thunderFactorSmoother.update(this.thunderStrength, dt,
-                this.thunderFadeUpSeconds, this.thunderFadeDownSeconds);
+                this.thunderFadeUpSeconds * h, this.thunderFadeDownSeconds * h);
         this.inRainySmooth = this.inRainySmoother.update(this.inRainy, dt,
-                this.inRainyFadeUpSeconds, this.inRainyFadeDownSeconds);
+                this.inRainyFadeUpSeconds * h, this.inRainyFadeDownSeconds * h);
         this.inDrySmooth = this.inDrySmoother.update(this.inDry, dt,
-                this.inDryFadeUpSeconds, this.inDryFadeDownSeconds);
+                this.inDryFadeUpSeconds * h, this.inDryFadeDownSeconds * h);
         this.inSnowySmooth = this.inSnowySmoother.update(this.inSnowy, dt,
-                this.inSnowyFadeUpSeconds, this.inSnowyFadeDownSeconds);
+                this.inSnowyFadeUpSeconds * h, this.inSnowyFadeDownSeconds * h);
         // eyeBrightnessSky is gathered earlier in gatherWorldState, so this frame's value is already current here.
         this.eyeBrightnessM2 = this.eyeBrightM2Smoother.update(this.eyeBrightnessSky > 239 ? 1.0F : 0.0F, dt,
-                this.eyeBrightM2FadeUpSeconds, this.eyeBrightM2FadeDownSeconds);
+                this.eyeBrightM2FadeUpSeconds * h, this.eyeBrightM2FadeDownSeconds * h);
         this.eyeBrightnessMSmoothed = this.eyeBrightMSmoother.update(this.eyeBrightnessSky / 240.0F, dt,
-                this.eyeBrightMFadeUpSeconds, this.eyeBrightMFadeDownSeconds);
+                this.eyeBrightMFadeUpSeconds * h, this.eyeBrightMFadeDownSeconds * h);
         // OptiFine's eyeBrightnessHalflife default = 10 ticks = 0.5 s, both directions (pack does not override it).
         this.eyeBrightnessSmoothX = this.eyeSmoothXSmoother.update(this.eyeBrightnessBlock, dt, 0.5F, 0.5F);
         this.eyeBrightnessSmoothY = this.eyeSmoothYSmoother.update(this.eyeBrightnessSky, dt, 0.5F, 0.5F);
@@ -3503,18 +3579,6 @@ public final class IrisPipeline {
         return new float[]{defUp, defDown};
     }
 
-    /**
-     * Reads the pack's real weather fade timings instead of assuming them: {@code const float
-     * wetnessHalflife/drynessHalflife} from a compiled program source (lib/pipelineSettings.glsl is inlined into every
-     * program by our include resolver), and the {@code smooth(...)} fade times from the PREPROCESSED shaders.properties.
-     *
-     * <p>Reading the properties (rather than the RAIN_FADE_TIMER option directly) is what makes this correct: the pack
-     * declares rainFactor under {@code #if IRIS_VERSION >= 10800} → RAIN_FADE_TIMER, {@code #else} → a literal 3, and we
-     * deliberately don't define IRIS_VERSION >= 10800 (it breaks the camera position). So RAIN_FADE_TIMER is NOT our fade
-     * time — 3 s is — and the slow one is {@code wetness} (300-tick halflife = 15 s), which is exactly what drives the
-     * wet-ground reflection: at RAIN_PUDDLES=2, {@code pFormNoise = wetnessM} → {@code puddleMixer *= wetness} →
-     * {@code smoothnessD = mix(smoothnessD, 1.0, sqrt1(puddleMixer))}. rainFactor only drives the atmosphere.</p>
-     */
     /** {@code blend.<program>.colortex<N> = off} → the colortex indices a program must NOT alpha-blend into. */
     private java.util.Map<String, java.util.Set<Integer>> blendOffByProgram = java.util.Collections.emptyMap();
 
@@ -3763,6 +3827,24 @@ public final class IrisPipeline {
                 + " frame, which will break any buffer the pack means to be temporal (TAA/colortex2, SSBL/colortex10)");
     }
 
+    /**
+     * Reads the pack's real weather fade timings instead of assuming them: {@code const float
+     * wetnessHalflife/drynessHalflife} from a compiled program source (lib/pipelineSettings.glsl is inlined into every
+     * program by our include resolver), and the {@code smooth(...)} fade times from the PREPROCESSED shaders.properties.
+     *
+     * <p>Two different clocks come out of this. The SLOW one is {@code wetness} (300-tick halflife = 15 s), and it
+     * alone drives the wet-ground reflection: at RAIN_PUDDLES=2, {@code pFormNoise = wetnessM} →
+     * {@code puddleMixer *= wetness} → {@code smoothnessD = mix(smoothnessD, 1.0, sqrt1(puddleMixer))}. The smooth()
+     * family (rainFactor, thunderFactor, the biome flags, eyeBrightnessM/M2) drives the ATMOSPHERE; its fade times are
+     * ten half-lives each ({@link #SMOOTH_FADE_TO_HALF_LIFE}).</p>
+     *
+     * <p>rainFactor/thunderFactor are the one case where the preprocessed properties are NOT the last word: the pack
+     * declares them under {@code #if IRIS_VERSION >= 10800} → the RAIN_FADE_TIMER option, {@code #else} → a literal 3,
+     * and this host deliberately leaves IRIS_VERSION undefined (the same gate switches the pack's camera position to
+     * uniforms a newer Iris provides). Read literally that left the user-facing slider dead, so the option is read
+     * here directly and overrides the literal — what a current Iris does. It only affects those two atmosphere fades;
+     * puddles still follow {@code wetness}.</p>
+     */
     private void parseWeatherTimings(ShaderPack pack) {
         // The halflives live in lib/pipelineSettings.glsl, which only SOME programs include (Complementary: final +
         // composite6 — notably NOT composite), so probe the programs that actually pull it in rather than assuming.
@@ -3801,6 +3883,21 @@ public final class IrisPipeline {
         float[] thunder = smoothFade(props, "thunderFactor", this.rainFadeUpSeconds, this.rainFadeDownSeconds);
         this.thunderFadeUpSeconds = thunder[0];
         this.thunderFadeDownSeconds = thunder[1];
+        // The "Rain Fade Timer" slider (see the method javadoc): honoured directly, because the #if that would carry
+        // it into the properties is one this host does not take. Absent on other packs → -1 → no change.
+        float rainFadeTimer = floatOption(shaderOptions(), "RAIN_FADE_TIMER", -1.0F);
+        if (rainFadeTimer > 0.0F) {
+            if (rainFadeTimer != this.rainFadeUpSeconds) {
+                // Always logged when it is not the pack's own fallback: a large value makes rain look "late" by
+                // design (500 = a 50 s half-life), and that must be traceable to a setting, not suspected as a bug.
+                SodiumClientMod.logger().info(String.format(
+                        "[Iris] pack option RAIN_FADE_TIMER=%s: rain/thunder atmosphere eases with a %.1f s half-life",
+                        (rainFadeTimer == Math.rint(rainFadeTimer) ? String.valueOf((int) rainFadeTimer)
+                                : String.valueOf(rainFadeTimer)), rainFadeTimer * SMOOTH_FADE_TO_HALF_LIFE));
+            }
+            this.rainFadeUpSeconds = this.rainFadeDownSeconds = rainFadeTimer;
+            this.thunderFadeUpSeconds = this.thunderFadeDownSeconds = rainFadeTimer;
+        }
         float[] rainy = smoothFade(props, "inRainy", 20.0F, 10.0F);
         this.inRainyFadeUpSeconds = rainy[0];
         this.inRainyFadeDownSeconds = rainy[1];
@@ -4123,7 +4220,7 @@ public final class IrisPipeline {
                 // ON here (vs the HEAD log's OFF) would mean MC enabled over-blend for the held item → alpha<1 lets the
                 // world behind bleed through (see-through hand). depthMask false → the hand never wrote depth at all.
                 java.nio.FloatBuffer dr = org.lwjgl.BufferUtils.createFloatBuffer(16);
-                GL11.glGetFloat(GL11.GL_DEPTH_RANGE, dr);
+                GL11.glGetFloatv(GL11.GL_DEPTH_RANGE, dr);
                 boolean blend = GL11.glGetBoolean(GL11.GL_BLEND);
                 boolean depthMask = GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK);
                 boolean depthTest = GL11.glGetBoolean(GL11.GL_DEPTH_TEST);
@@ -4844,7 +4941,7 @@ public final class IrisPipeline {
      */
     private void applyHandProjection(GlslProgram p) {
         this.matrixReadback.clear();
-        GL11.glGetFloat(GL11.GL_PROJECTION_MATRIX, this.matrixReadback);
+        GL11.glGetFloatv(GL11.GL_PROJECTION_MATRIX, this.matrixReadback);
         this.handProjection.set(this.matrixReadback);
         this.handProjection.invert(this.handProjectionInverse);
         p.setMatrix4("gbufferProjection", this.handProjection);
@@ -5658,10 +5755,10 @@ public final class IrisPipeline {
                 // corner of the shadow map — the receiving texel of the terrain moves with camera altitude, which would
                 // make shadows exist only at some heights (the reported END symptom).
                 java.nio.IntBuffer ib = org.lwjgl.BufferUtils.createIntBuffer(16);
-                GL11.glGetInteger(GL11.GL_SCISSOR_BOX, ib);
+                GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX, ib);
                 int sx = ib.get(0), sy = ib.get(1), sw = ib.get(2), sh = ib.get(3);
                 ib.clear();
-                GL11.glGetInteger(GL11.GL_VIEWPORT, ib);
+                GL11.glGetIntegerv(GL11.GL_VIEWPORT, ib);
                 int vx = ib.get(0), vy = ib.get(1), vw = ib.get(2), vh = ib.get(3);
                 log(String.format("[shadow probe] celestial=%.4f light=(%.3f, %.3f, %.3f) | scissorTest=%b box=(%d,%d %dx%d) viewport=(%d,%d %dx%d) shadowSize=%d culledUnderground=%d",
                         this.celestialAngle, this.diagShadowLight.x, this.diagShadowLight.y, this.diagShadowLight.z,
@@ -5842,17 +5939,17 @@ public final class IrisPipeline {
         m.put("program", Integer.toString(GL11.glGetInteger(0x8B8D)));   // GL_CURRENT_PROGRAM
         m.put("drawFbo", Integer.toString(GL11.glGetInteger(0x8CA6)));   // GL_DRAW_FRAMEBUFFER_BINDING
         m.put("readFbo", Integer.toString(GL11.glGetInteger(0x8CAA)));   // GL_READ_FRAMEBUFFER_BINDING
-        GL11.glGetInteger(GL11.GL_VIEWPORT, i16);
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, i16);
         m.put("viewport", i16.get(0) + "," + i16.get(1) + "," + i16.get(2) + "," + i16.get(3));
         m.put("scissor", (GL11.glGetBoolean(GL11.GL_SCISSOR_TEST) ? "ON " : "off ") + boxToString(i16, GL11.GL_SCISSOR_BOX));
         m.put("depthMask", Boolean.toString(GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK)));
         m.put("depthTest", Boolean.toString(GL11.glGetBoolean(GL11.GL_DEPTH_TEST)));
         m.put("depthFunc", "0x" + Integer.toHexString(GL11.glGetInteger(GL11.GL_DEPTH_FUNC)));
         f16.clear();
-        GL11.glGetFloat(GL11.GL_DEPTH_RANGE, f16);
+        GL11.glGetFloatv(GL11.GL_DEPTH_RANGE, f16);
         m.put("depthRange", f16.get(0) + ".." + f16.get(1));
         b16.clear();
-        GL11.glGetBoolean(GL11.GL_COLOR_WRITEMASK, b16);
+        GL11.glGetBooleanv(GL11.GL_COLOR_WRITEMASK, b16);
         m.put("colorMask", "" + b16.get(0) + b16.get(1) + b16.get(2) + b16.get(3));
         m.put("alphaTest", (GL11.glGetBoolean(GL11.GL_ALPHA_TEST) ? "ON" : "off")
                 + "/0x" + Integer.toHexString(GL11.glGetInteger(GL11.GL_ALPHA_TEST_FUNC))
@@ -5875,17 +5972,17 @@ public final class IrisPipeline {
         m.put("drawBuf0", "0x" + Integer.toHexString(GL11.glGetInteger(0x8825))); // GL_DRAW_BUFFER0
         m.put("drawBuf1", "0x" + Integer.toHexString(GL11.glGetInteger(0x8826))); // GL_DRAW_BUFFER1
         f16.clear();
-        GL11.glGetFloat(GL11.GL_MODELVIEW_MATRIX, f16);
+        GL11.glGetFloatv(GL11.GL_MODELVIEW_MATRIX, f16);
         m.put("mvSum", String.format("%.3f", matSum(f16)));
         f16.clear();
-        GL11.glGetFloat(GL11.GL_PROJECTION_MATRIX, f16);
+        GL11.glGetFloatv(GL11.GL_PROJECTION_MATRIX, f16);
         m.put("projSum", String.format("%.3f", matSum(f16)));
         return m;
     }
 
     private static String boxToString(java.nio.IntBuffer i16, int pname) {
         i16.clear();
-        GL11.glGetInteger(pname, i16);
+        GL11.glGetIntegerv(pname, i16);
         return i16.get(0) + "," + i16.get(1) + "," + i16.get(2) + "," + i16.get(3);
     }
 
@@ -5947,7 +6044,7 @@ public final class IrisPipeline {
      * real content — block reads follow the (trustworthy) full-scan path. */
     private String readBoundDepth(float u, float v) {
         java.nio.IntBuffer vp = org.lwjgl.BufferUtils.createIntBuffer(16);
-        GL11.glGetInteger(GL11.GL_VIEWPORT, vp);
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, vp);
         int n = Math.max(17, vp.get(2));
         java.nio.FloatBuffer fb = org.lwjgl.BufferUtils.createFloatBuffer(256);
         GL11.glReadPixels(Math.min(n - 17, (int) ((n - 1) * u)), Math.min(n - 17, (int) ((n - 1) * v)), 16, 16,
@@ -6163,7 +6260,7 @@ public final class IrisPipeline {
             // the cause and the causality are both pinned in one run.
             if (DIAG_ENTITY_SHADOW && this.targets != null) {
                 java.nio.IntBuffer vb = org.lwjgl.BufferUtils.createIntBuffer(16);
-                GL11.glGetInteger(GL11.GL_VIEWPORT, vb);
+                GL11.glGetIntegerv(GL11.GL_VIEWPORT, vb);
                 int wantSize = this.targets.shadowSize();
                 if (vb.get(2) != wantSize || vb.get(3) != wantSize) {
                     log("[shadow VP ANOMALY] viewport=(" + vb.get(0) + "," + vb.get(1) + " " + vb.get(2) + "x" + vb.get(3)
@@ -6419,24 +6516,16 @@ public final class IrisPipeline {
             // Evaluate the pack's custom uniforms once per frame (after gatherWorldState fills every input, after
             // frameTime is fresh — it drives smooth()'s fades). Uploads happen in setSceneUniforms per program.
             if (!this.packCustomUniforms.isEmpty()) {
-                java.util.Map<String, Float> in = new java.util.HashMap<>();
-                in.put("worldTime", (float) this.worldTime);
-                in.put("frameCounter", (float) this.frameCounter);
-                in.put("frameTimeCounter", this.frameTimeCounter);
-                in.put("blindness", this.blindness);
-                in.put("nightVision", this.nightVision);
-                in.put("darknessFactor", this.darknessFactor);
-                in.put("rainStrength", this.rainStrength);
-                in.put("wetness", this.wetness);
-                in.put("biome", (float) this.eyeBiomeId);
-                in.put("cameraPosition.x", (float) this.cameraX);
-                in.put("cameraPosition.y", (float) this.cameraY);
-                in.put("cameraPosition.z", (float) this.cameraZ);
-                in.put("isEyeInWater", (float) this.isEyeInWater);
-                float yl$sunAngle = this.celestialAngle < 0.75F ? this.celestialAngle + 0.25F : this.celestialAngle - 0.75F;
-                in.put("sunAngle", yl$sunAngle);
-                in.put("shadowAngle", yl$sunAngle < 0.5F ? yl$sunAngle : yl$sunAngle - 0.5F);
-                this.packCustomUniforms.evaluateFrame(in, this.frameTime);
+                // BIOME_<path> constants hold registry ids, and Forge re-injects every save's / server's own id
+                // snapshot on join — a mod biome can change id from one world to the next while this pipeline (which
+                // only rebuilds on a dimension-folder change) lives on. They are plain input slots, so refreshing the
+                // values needs no re-parse; once per world, the registry walk is too long for every frame.
+                if (this.customUniformConstantsWorld == null || this.customUniformConstantsWorld.get() != mc.world) {
+                    com.yumelium.yumelium.shaders.pack.BiomeVocabulary.registerConstants(this.customUniformInputs);
+                    this.customUniformConstantsWorld = new java.lang.ref.WeakReference<>(mc.world);
+                }
+                fillCustomUniformInputs(this.customUniformInputs);
+                this.packCustomUniforms.evaluateFrame(this.customUniformInputs, this.frameTime);
             }
             // GL-truth compare-mode report on the sampled frame only (2 lines/frame otherwise).
             RenderTargets.diagCompareMode = DIAG_SHADOW_POS && this.frameCounter % 60 == 0;
@@ -6552,6 +6641,112 @@ public final class IrisPipeline {
             this.enabled = false;
             this.activeThisFrame = false;
         }
+    }
+
+    /**
+     * Writes every identifier a pack's custom-uniform expressions may read into the engine's input table: the
+     * OptiFine/Iris built-in uniforms that are scalars or have scalar components, the eye biome, and the player-state
+     * booleans. The biome/category/precipitation CONSTANTS are registered separately (BiomeVocabulary).
+     *
+     * <p>This one routine is both the per-frame refresh (after gatherWorldState, before evaluateFrame) and the
+     * VOCABULARY: it is run once before a pack's expressions are parsed, and a name it does not set is unknown to
+     * the engine — a definition reading it is dropped, exactly as OptiFine/Iris drop one that fails to resolve. So
+     * it must set the same names on every call, and must work before a world exists (null player, no targets).</p>
+     *
+     * <p>Values mirror what setSceneUniforms uploads under the same name (cameraPosition is the FEET position, like
+     * the uniform; eyeAltitude likewise), so an expression and the GLSL around it never disagree.</p>
+     */
+    private void fillCustomUniformInputs(com.yumelium.yumelium.shaders.pack.CustomUniforms.Inputs in) {
+        Minecraft mc = Minecraft.getMinecraft();
+        // Time
+        in.set("worldTime", (float) this.worldTime);
+        in.set("worldDay", (float) this.worldDay);
+        in.set("moonPhase", (float) this.moonPhase);
+        // Wrapped like Iris's frameCounter (720720 = lcm(1..16), so every small `%` stays seamless across the wrap):
+        // the engine works in floats, which stop holding odd integers at 2^24 — about two days at 100 fps.
+        in.set("frameCounter", (float) (this.frameCounter % 720720));
+        in.set("frameTime", this.frameTime);
+        in.set("frameTimeCounter", this.frameTimeCounter);
+        float sunAngle = this.celestialAngle < 0.75F ? this.celestialAngle + 0.25F : this.celestialAngle - 0.75F;
+        in.set("sunAngle", sunAngle);
+        in.set("shadowAngle", sunAngle < 0.5F ? sunAngle : sunAngle - 0.5F);
+        // Weather + vision
+        in.set("rainStrength", this.rainStrength);
+        in.set("wetness", this.wetness);
+        in.set("thunderStrength", this.thunderStrength);
+        in.set("isEyeInWater", (float) this.isEyeInWater);
+        in.set("blindness", this.blindness);
+        in.set("nightVision", this.nightVision);
+        in.set("darknessFactor", this.darknessFactor);
+        in.set("darknessLightFactor", 0.0F);
+        in.set("screenBrightness", this.screenBrightness);
+        in.set("hideGUI", mc.gameSettings != null && mc.gameSettings.hideGUI);
+        in.set("centerDepthSmooth", this.centerDepthSmooth);
+        // Camera + eye
+        in.setVec3("cameraPosition", (float) this.cameraX, (float) this.cameraY, (float) this.cameraZ);
+        in.setVec3("previousCameraPosition", (float) this.prevCameraX, (float) this.prevCameraY, (float) this.prevCameraZ);
+        in.setVec3("cameraPositionInt", (float) Math.floor(this.cameraX), (float) Math.floor(this.cameraY),
+                (float) Math.floor(this.cameraZ));
+        in.setVec3("cameraPositionFract", (float) (this.cameraX - Math.floor(this.cameraX)),
+                (float) (this.cameraY - Math.floor(this.cameraY)), (float) (this.cameraZ - Math.floor(this.cameraZ)));
+        in.set("eyeAltitude", (float) this.cameraY);
+        in.setVec2("eyeBrightness", (float) this.eyeBrightnessBlock, (float) this.eyeBrightnessSky);
+        in.setVec2("eyeBrightnessSmooth",
+                this.eyeBrightnessSmoothX < 0.0F ? this.eyeBrightnessBlock : this.eyeBrightnessSmoothX,
+                this.eyeBrightnessSmoothY < 0.0F ? this.eyeBrightnessSky : this.eyeBrightnessSmoothY);
+        // Viewport + planes
+        float viewWidth = this.targets != null ? this.targets.width() : mc.displayWidth;
+        float viewHeight = this.targets != null ? this.targets.height() : mc.displayHeight;
+        in.set("viewWidth", viewWidth);
+        in.set("viewHeight", viewHeight);
+        in.set("aspectRatio", viewWidth / Math.max(1.0F, viewHeight));
+        in.set("near", this.near);
+        in.set("far", this.far);
+        // Colours + celestial vectors (view space, as uploaded)
+        in.setVec3("skyColor", this.skyColorR, this.skyColorG, this.skyColorB);
+        in.setVec3("fogColor", this.fogColorR, this.fogColorG, this.fogColorB);
+        in.setVec3("sunPosition", this.sunPos[0], this.sunPos[1], this.sunPos[2]);
+        in.setVec3("moonPosition", this.moonPos[0], this.moonPos[1], this.moonPos[2]);
+        in.setVec3("shadowLightPosition", this.shadowLightPos[0], this.shadowLightPos[1], this.shadowLightPos[2]);
+        in.setVec3("upPosition", this.upPos[0], this.upPos[1], this.upPos[2]);
+        // Held items
+        in.set("heldItemId", (float) this.heldItemId);
+        in.set("heldItemId2", (float) this.heldItemId2);
+        in.set("heldBlockLightValue", (float) this.heldBlockLightValue);
+        in.set("heldBlockLightValue2", (float) this.heldBlockLightValue2);
+        // Eye biome
+        in.set("biome", (float) this.eyeBiomeId);
+        in.set("biome_category", (float) this.eyeBiomeCategory);
+        in.set("biome_precipitation", (float) this.eyeBiomePrecipitation);
+        in.set("temperature", this.eyeBiomeTemperature);
+        in.set("rainfall", this.eyeBiomeRainfall);
+        // Player state (OptiFine's is_* set). The PLAYER, not the render view entity — these describe what the
+        // player is doing (sneaking, sprinting), also while a camera entity is being viewed through.
+        net.minecraft.entity.player.EntityPlayer p = mc.player;
+        in.set("is_alive", p != null && p.isEntityAlive());
+        in.set("is_burning", p != null && p.isBurning());
+        in.set("is_child", p != null && p.isChild());
+        in.set("is_glowing", p != null && p.isGlowing());
+        in.set("is_hurt", p != null && p.hurtTime > 0);
+        in.set("is_in_lava", p != null && p.isInLava());
+        in.set("is_in_water", p != null && p.isInWater());
+        in.set("is_invisible", p != null && p.isInvisible());
+        in.set("is_on_ground", p != null && p.onGround);
+        in.set("is_ridden", p != null && p.isBeingRidden());
+        in.set("is_riding", p != null && p.isRiding());
+        in.set("is_sneaking", p != null && p.isSneaking());
+        in.set("is_sprinting", p != null && p.isSprinting());
+        in.set("is_wet", p != null && p.isWet());
+        in.set("isRightHanded", this.isRightHanded != 0);
+        in.set("isSpectator", p != null && p.isSpectator());
+        in.set("firstPersonCamera", mc.gameSettings == null || mc.gameSettings.thirdPersonView == 0);
+        // World constants, as uploaded (cloudHeight / bedrockLevel) or as 1.12.2 has them.
+        net.minecraft.world.World w = mc.world;
+        in.set("hasSkylight", w == null || w.provider.hasSkyLight());
+        in.set("hasCeiling", w != null && w.provider.isNether());
+        in.set("bedrockLevel", 0.0F);
+        in.set("heightLimit", 256.0F);
+        in.set("cloudHeight", 192.0F);
     }
 
     private void gatherWorldState(Minecraft mc, float partialTicks) {
@@ -6685,6 +6880,10 @@ public final class IrisPipeline {
         // Numeric biome id for the custom-uniform engine's `biome` input. BSL's biome expressions land in the
         // pre-1.18 numeric branch (shaders.properties #else), whose ids are exactly 1.12.2's registry ids.
         this.eyeBiomeId = net.minecraft.world.biome.Biome.getIdForBiome(eyeBiome);
+        this.eyeBiomeCategory = com.yumelium.yumelium.shaders.pack.BiomeVocabulary.category(eyeBiome);
+        this.eyeBiomePrecipitation = com.yumelium.yumelium.shaders.pack.BiomeVocabulary.precipitation(eyeBiome);
+        this.eyeBiomeTemperature = eyeBiome.getDefaultTemperature(); // the biome's BASE temperature, as in Iris
+        this.eyeBiomeRainfall = eyeBiome.getRainfall();
         this.inRainy = eyeBiome.canRain() ? 1.0F : 0.0F;
         this.inSnowy = eyeBiome.isSnowyBiome() ? 1.0F : 0.0F;
         this.inDry = (this.inRainy < 0.5F && this.inSnowy < 0.5F) ? 1.0F : 0.0F;
@@ -7908,7 +8107,10 @@ public final class IrisPipeline {
         program.setInt("worldTime", this.worldTime);
         program.setInt("worldDay", this.worldDay);
         program.setInt("moonPhase", this.moonPhase);
-        program.setInt("frameCounter", this.frameCounter);
+        // Wrapped at 720720 like Iris (and like the custom-uniform engine's `frameCounter` input — the two must agree,
+        // or an engine-computed `frameCounter % 600` drifts from the same expression written in GLSL). 720720 is a
+        // multiple of 8 and 2, so the hand-fed framemod8/framemod2 below are unaffected by the wrap.
+        program.setInt("frameCounter", this.frameCounter % 720720);
         // framemod8 (frameCounter % 8) drives the pack's TAA jitter sample pattern + the composite TAA un-jitter/accumulate.
         // Left unset (0) the jitter was frozen AND TAA couldn't converge → the animated cloud/water dither flickered.
         program.setFloat("framemod8", (float) (this.frameCounter % 8));
@@ -7932,8 +8134,9 @@ public final class IrisPipeline {
         // rainFactor / wetness / inRainy / thunderFactor are TEMPORALLY SMOOTHED (updateWeatherSmoothing, once per frame):
         // wetness by the pack's const wetnessHalflife/drynessHalflife (OptiFine's mechanism), the rest by the
         // shaders.properties `smooth(<id>, <value>, <fadeUp>, <fadeDown>)` custom uniforms. Feeding the raw rainStrength
-        // here (as we used to) made the wet-ground reflection pop on/off the instant the weather changed, instead of the
-        // puddles forming over RAIN_FADE_TIMER and the ground drying out over the halflife.
+        // here (as we used to) made the wet-ground reflection pop on/off the instant the weather changed, instead of
+        // the puddles forming and drying over the wetness halflife (rainFactor — and with it RAIN_FADE_TIMER — only
+        // paces the atmosphere: clouds, fog, sky).
         program.setFloat("rainFactor", this.rainFactor);
         program.setFloat("wetness", this.wetness);
         program.setFloat("inRainy", this.inRainySmooth); // rain-biome flag; gates rain-puddle formation
@@ -7989,10 +8192,22 @@ public final class IrisPipeline {
         program.setFloat("eyeBrightnessM2", this.eyeBrightnessM2); // smoothed "eye in FULL skylight" flag (2s/2s)
 
         // Pack-defined custom uniforms (the generic uniform.*/variable.* engine — BSL's timeAngle/shadowFade/biome
-        // flags live here). Names in ENGINE_UPLOAD_EXCLUDE stay with the hand-tuned uploads above.
-        for (java.util.Map.Entry<String, Float> e : this.packCustomUniforms.uniformValues().entrySet()) {
-            if (!ENGINE_UPLOAD_EXCLUDE.contains(e.getKey())) {
-                program.setFloat(e.getKey(), e.getValue());
+        // flags, Complementary's worldAgeSmooth, live here). Names in ENGINE_UPLOAD_EXCLUDE stay with the hand-fed
+        // uploads in this method. Uploaded by DECLARED type: glUniform1f on an int uniform is GL_INVALID_OPERATION
+        // and silently leaves it unset (the held-light lesson above); bool uniforms take glUniform1i.
+        java.util.List<com.yumelium.yumelium.shaders.pack.CustomUniforms.Value> yl$customs = this.packCustomUniforms.values();
+        for (int i = 0, n = yl$customs.size(); i < n; i++) {
+            com.yumelium.yumelium.shaders.pack.CustomUniforms.Value u = yl$customs.get(i);
+            if (ENGINE_UPLOAD_EXCLUDE.contains(u.name)) {
+                continue;
+            }
+            switch (u.type) {
+                case FLOAT: program.setFloat(u.name, u.v[0]); break;
+                case INT:   program.setInt(u.name, Math.round(u.v[0])); break;
+                case BOOL:  program.setInt(u.name, u.v[0] != 0.0F ? 1 : 0); break;
+                case VEC2:  program.setVec2(u.name, u.v[0], u.v[1]); break;
+                case VEC3:  program.setVec3(u.name, u.v[0], u.v[1], u.v[2]); break;
+                default:    program.setVec4(u.name, u.v[0], u.v[1], u.v[2], u.v[3]); break;
             }
         }
         program.setFloat("eyeAltitude", (float) this.cameraY);
@@ -8286,7 +8501,12 @@ public final class IrisPipeline {
             "separateAo", "oldLighting",                      // the vertex-colour legacy format implements exactly these
             "oldHandLight",                                   // pack-side: both held-light uniforms are fed separately
             "particles.ordering",                             // "mixed": our particles draw before deferred, as expected
-            "shadow.culling", "shadowEntities", "shadowBlockEntities", // both honoured: entity casters, and TESR casters since 2026-08-03
+            "shadowEntities", "shadowBlockEntities",          // both honoured: entity casters, and TESR casters since 2026-08-03
+            "shadow.culling",                                 // NOT parsed. Complementary: `reversed` under COLORED_LIGHTING > 0 ||
+                                                              // END_CRYSTAL_VORTEX > 0 — matched in effect (voxel-volume sections
+                                                              // bypass both shadow culls); `false` under WORLD_CURVATURE — not matched
+            "stars",                                          // =false: the pack discards vanilla stars itself (HIDE_VANILLA_STARS)
+            "mcwind.",                                        // metadata for an external wind provider — nothing to do without one
             "shadowPlayer",                                   // =true: player + vehicle drawn into the shadow map
             "oldLighting",                                    // =false: vanilla face shade stripped from vertex data
             "breaksAnisotropy", "supportsColorCorrection", "iris.features.optional", // informational, no behaviour

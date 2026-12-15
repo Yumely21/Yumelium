@@ -2,6 +2,7 @@ package com.yumelium.yumelium.shaders.pack;
 
 import me.jellysquid.mods.sodium.client.SodiumClientMod;
 import net.minecraft.block.Block;
+import net.minecraft.block.BlockDoublePlant;
 import net.minecraft.block.state.IBlockState;
 import net.minecraft.util.ResourceLocation;
 import net.minecraft.util.registry.RegistryNamespaced;
@@ -248,6 +249,49 @@ public final class BlockIdMapper {
         put("red_nether_brick", "red_nether_bricks");
         put("silver_shulker_box", "light_gray_shulker_box");     // registry uses silver_, dye family light_gray
         put("silver_glazed_terracotta", "light_gray_glazed_terracotta");
+        // Variants that only became reachable once VARIANT_MASK / the double-plant rule stopped dropping them.
+        put("stone_slab:2", "petrified_oak_slab");               // the pre-1.3 "wooden" stone slab
+        put("quartz_block:3", "quartz_pillar");                  // pillar lying along X / Z (2 = upright)
+        put("quartz_block:4", "quartz_pillar");
+        put("sponge:1", "wet_sponge");
+    }
+
+    /**
+     * Metadata bits that select the 1.13 BLOCK, for families whose 1.12.2 metadata also packs bits that 1.13 turned
+     * into ordinary state properties: leaf {@code decayable}/{@code check_decay} (4, 8), log {@code axis} (4, 8, 12),
+     * sapling {@code stage} (8), half-slab {@code half=top} (8). {@link #FLATTENED} is keyed on the VARIANT alone, so
+     * without the mask only the "plain" states resolved: player-placed leaves, sideways logs and top slabs fell out
+     * of the table (the mesher's hardcoded foliage fallback caught the leaves, as oak whatever the species; sideways
+     * logs became the generic solid; top wooden / red-sandstone slabs got no material at all while bottom ones had
+     * one, and every top slab of the stone family fell back to the bare name {@code stone_slab} — smooth stone's
+     * material, whatever the slab was made of).
+     *
+     * <p>The double slabs are deliberately NOT here: their bit 8 is the "seamless" VARIANT and has explicit entries.</p>
+     */
+    private static final Map<String, Integer> VARIANT_MASK = new HashMap<>();
+
+    static {
+        VARIANT_MASK.put("leaves", 3);
+        VARIANT_MASK.put("leaves2", 3);
+        VARIANT_MASK.put("log", 3);
+        VARIANT_MASK.put("log2", 3);
+        VARIANT_MASK.put("sapling", 7);
+        VARIANT_MASK.put("wooden_slab", 7);
+        VARIANT_MASK.put("stone_slab", 7);
+        VARIANT_MASK.put("stone_slab2", 7);
+    }
+
+    /** @return the metadata to look {@link #FLATTENED} up with: the bits (or property) that pick the 1.13 block. */
+    private static int variantMeta(Block b, String base, IBlockState state, int meta) {
+        if (b instanceof BlockDoublePlant) {
+            // The UPPER half's metadata is 8|facing — its variant is stored in the block BELOW and exists only as a
+            // property on the getActualState-resolved state, which is exactly the state the mesher looks up
+            // (ChunkBuilderMeshingTask). Read the property so `sunflower:half=upper` and `tall_grass:half=upper`
+            // resolve to their own ids instead of both missing the table.
+            return state.getValue(BlockDoublePlant.VARIANT).getMeta();
+        }
+        Integer mask = VARIANT_MASK.get(base);
+        return mask == null ? meta : meta & mask;
     }
 
     /** Colour-indexed families: 1.12.2 one block + meta 0..15 → sixteen 1.13 blocks. */
@@ -336,8 +380,9 @@ public final class BlockIdMapper {
 
     /**
      * @return whether every qualifier the state's block CAN express matches; qualifiers naming a property the block
-     * does not have fall back to the block-identity {@link #IMPLIED} value, then to wildcard (1.13+-only:
-     * waterlogged= etc.). See the byName note in {@link #build}.
+     * does not have fall back to the block-identity {@link #IMPLIED} value, then to the one version-wide fact we
+     * know about 1.13+-only properties ({@code waterlogged} is always false here), then to wildcard. See the byName
+     * note in {@link #build}.
      */
     private static boolean stateMatches(String base, IBlockState state, Map<String, String> quals) {
         if (quals.isEmpty()) {
@@ -357,6 +402,14 @@ public final class BlockIdMapper {
             }
             if (!resolved && implied != null && implied[0].equals(q.getKey()) && !implied[1].equals(q.getValue())) {
                 return false; // the block identity pins this property to a different value
+            }
+            if (!resolved && "waterlogged".equals(q.getKey()) && !"false".equals(q.getValue())) {
+                // 1.12.2 has no waterlogging: a block is never itself AND water, so every state here is
+                // waterlogged=false by construction. Treating the qualifier as a wildcard let BOTH halves of a
+                // waterlogged split match, and later-wins then picked the `=true` entry: Complementary r5.10 splits
+                // every leaf that way (10007/10009 dry, 10008/10010 waterlogged), so all natural leaves took the
+                // waterlogged ids — which the pack does not wave, season-tint or voxelize as leaves.
+                return false;
             }
         }
         return true;
@@ -378,8 +431,9 @@ public final class BlockIdMapper {
 
         // name → its entries IN FILE ORDER, qualifiers kept. Resolution per state: an entry applies when every
         // qualifier the 1.12.2 block CAN express matches the state's actual value; qualifiers the block has no
-        // property for (1.13+-only: lit=, waterlogged=, ...) are unverifiable and treated as wildcards — that keeps
-        // e.g. lit_furnace (a separate 1.12.2 block with no `lit` property) on the pack's furnace:lit=true id.
+        // property for (1.13+-only: lit=, ...) are unverifiable and treated as wildcards — that keeps e.g. lit_furnace
+        // (a separate 1.12.2 block with no `lit` property) on the pack's furnace:lit=true id. The exception is
+        // `waterlogged=`, which IS knowable (always false on 1.12.2) — see stateMatches.
         // Blindly folding qualifiers away (the old behaviour) made LAST-entry-wins decide whole families: every
         // end_portal_frame state took `eye=true`'s 10556, whose Active material has a WORLD-POSITION-dependent
         // ender-eye emission — held in the first person, fract(cameraPosition) swept through the eye zone and the
@@ -428,7 +482,7 @@ public final class BlockIdMapper {
                 } catch (Throwable t) {
                     meta = 0; // some blocks throw on unusual states; fall back to the meta-less mapping
                 }
-                String name = FLATTENED.get(base + ":" + meta);
+                String name = FLATTENED.get(base + ":" + variantMeta(b, base, state, meta));
                 if (name == null) {
                     name = FLATTENED.get(base);
                 }
@@ -489,6 +543,9 @@ public final class BlockIdMapper {
                 {"emerald_ore", "10340"}, {"lapis_ore", "10356"},
                 {"redstone_ore", "?"}, {"lit_redstone_ore", "10616"},
                 {"coal_ore", "?"}, {"quartz_ore", "?"}, {"glowstone", "?"}, {"sea_lantern", "?"},
+                // Leaves must land on the pack's DRY leaf ids — the waterlogged siblings (10008/10010) do not wave.
+                // The default states carry check_decay (meta 8), so these also exercise VARIANT_MASK.
+                {"leaves", "10009"}, {"leaves2", "10007"}, {"log", "?"}, {"double_plant", "?"},
         };
         for (String[] e : expect) {
             net.minecraft.block.Block b = net.minecraft.block.Block.getBlockFromName("minecraft:" + e[0]);

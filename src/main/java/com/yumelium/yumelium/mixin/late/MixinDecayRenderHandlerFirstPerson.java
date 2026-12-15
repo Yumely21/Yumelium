@@ -4,6 +4,7 @@ import com.yumelium.yumelium.compat.SkinLayersDecayCompat;
 import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.util.EnumHandSide;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
@@ -23,12 +24,17 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * 3dSkinLayers) and changed stock Betweenlands' authored look when 3dSkinLayers was absent — this hook draws
  * only when the voxel sleeve actually exists.</p>
  */
-@Mixin(targets = "thebetweenlands.client.handler.DecayRenderHandler")
+// @Pseudo: the Betweenlands class is not on the compile classpath (the Mixin annotation processor would
+// reject the string target otherwise). At runtime this config is only queued when Betweenlands is loaded.
+// remap = false: Betweenlands' own methods carry no SRG names (the annotation processor cannot map them);
+// an @At that points at a MINECRAFT member opts back in with remap = true so it still lands in the refmap.
+@Pseudo
+@Mixin(targets = "thebetweenlands.client.handler.DecayRenderHandler", remap = false)
 public class MixinDecayRenderHandlerFirstPerson {
 
     @Redirect(method = "renderArmFirstPersonWithDecay(FFLnet/minecraft/util/EnumHandSide;I)V",
             at = @At(value = "INVOKE",
-                    target = "Lnet/minecraft/client/renderer/GlStateManager;color(FFFF)V"),
+                    target = "Lnet/minecraft/client/renderer/GlStateManager;color(FFFF)V", remap = true),
             require = 3)
     private static void yumelium$captureFpDecayAlpha(float red, float green, float blue, float alpha) {
         GlStateManager.color(red, green, blue, alpha);

@@ -479,7 +479,7 @@ public class SodiumWorldRenderer {
      * block reads follow the trustworthy path). */
     private float iris$readShadowSentinel() {
         java.nio.IntBuffer vp = BufferUtils.createIntBuffer(16);
-        GL11.glGetInteger(GL11.GL_VIEWPORT, vp);
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT, vp);
         int n = Math.max(17, vp.get(2));
         java.nio.FloatBuffer fb = BufferUtils.createFloatBuffer(256);
         GL11.glReadPixels(Math.min(n - 17, (int) (n * 0.9F)), Math.min(n - 17, (int) (n * 0.9F)), 16, 16,
@@ -1057,9 +1057,9 @@ public class SodiumWorldRenderer {
     // --- Frustum / matrix reconstruction from the fixed-function GL state -------------------------------------------
 
     private static Matrix4f readGlMatrix(int glMatrixName) {
-        // lwjglx compat shim exposes the LWJGL2-style glGetFloat(int, FloatBuffer) (writes without advancing position).
+        // LWJGL 3's glGetFloatv fills the buffer from its current position and does not advance it.
         MATRIX_BUFFER.clear();
-        GL11.glGetFloat(glMatrixName, MATRIX_BUFFER);
+        GL11.glGetFloatv(glMatrixName, MATRIX_BUFFER);
         return new Matrix4f(MATRIX_BUFFER);
     }
 

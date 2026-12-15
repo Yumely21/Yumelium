@@ -1,8 +1,9 @@
 {
   "required": true,
   "package": "me.jellysquid.mods.lithium.mixin",
-  "compatibilityLevel": "JAVA_8",
+  "compatibilityLevel": "JAVA_25",
   "target": "@env(DEFAULT)",
+  "refmap": "yumelium.refmap.json",
   "mixins": [
     "ai.pathing.MixinBlockStateImplementation",
     "ai.pathing.MixinWalkNodeProcessor",

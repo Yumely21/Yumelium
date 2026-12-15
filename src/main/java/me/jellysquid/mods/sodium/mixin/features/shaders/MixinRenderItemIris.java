@@ -60,7 +60,7 @@ public class MixinRenderItemIris {
             sb.append(" tex2D=").append(org.lwjgl.opengl.GL11.glIsEnabled(org.lwjgl.opengl.GL11.GL_TEXTURE_2D));
             sb.append(" boundTex=").append(org.lwjgl.opengl.GL11.glGetInteger(org.lwjgl.opengl.GL11.GL_TEXTURE_BINDING_2D));
             java.nio.FloatBuffer col = org.lwjgl.BufferUtils.createFloatBuffer(16);
-            org.lwjgl.opengl.GL11.glGetFloat(org.lwjgl.opengl.GL11.GL_CURRENT_COLOR, col);
+            org.lwjgl.opengl.GL11.glGetFloatv(org.lwjgl.opengl.GL11.GL_CURRENT_COLOR, col);
             sb.append(String.format(" curColor=(%.2f,%.2f,%.2f,%.2f)", col.get(0), col.get(1), col.get(2), col.get(3)));
             sb.append(" glErr=0x").append(Integer.toHexString(org.lwjgl.opengl.GL11.glGetError()));
             sb.append(" depthTest=").append(org.lwjgl.opengl.GL11.glIsEnabled(org.lwjgl.opengl.GL11.GL_DEPTH_TEST));
@@ -73,11 +73,11 @@ public class MixinRenderItemIris {
             // The GUI icon transform: a Z-collapsed or otherwise degenerate matrix flattens the cube (edges-only look)
             // while leaving flat 2D item sprites intact. Compare these between shaders ON and OFF.
             java.nio.FloatBuffer mv = org.lwjgl.BufferUtils.createFloatBuffer(16);
-            org.lwjgl.opengl.GL11.glGetFloat(org.lwjgl.opengl.GL11.GL_MODELVIEW_MATRIX, mv);
+            org.lwjgl.opengl.GL11.glGetFloatv(org.lwjgl.opengl.GL11.GL_MODELVIEW_MATRIX, mv);
             sb.append(String.format(" | MV diag=(%.2f,%.2f,%.2f) trans=(%.1f,%.1f,%.1f)",
                     mv.get(0), mv.get(5), mv.get(10), mv.get(12), mv.get(13), mv.get(14)));
             java.nio.FloatBuffer pr = org.lwjgl.BufferUtils.createFloatBuffer(16);
-            org.lwjgl.opengl.GL11.glGetFloat(org.lwjgl.opengl.GL11.GL_PROJECTION_MATRIX, pr);
+            org.lwjgl.opengl.GL11.glGetFloatv(org.lwjgl.opengl.GL11.GL_PROJECTION_MATRIX, pr);
             sb.append(String.format(" | PROJ diag=(%.5f,%.5f,%.5f) m32=%.3f m33=%.1f",
                     pr.get(0), pr.get(5), pr.get(10), pr.get(14), pr.get(15)));
             sb.append(" | fbo=").append(org.lwjgl.opengl.GL11.glGetInteger(org.lwjgl.opengl.GL30.GL_FRAMEBUFFER_BINDING));
@@ -101,7 +101,7 @@ public class MixinRenderItemIris {
             sb.append(" arrayBuf=").append(org.lwjgl.opengl.GL11.glGetInteger(org.lwjgl.opengl.GL15.GL_ARRAY_BUFFER_BINDING));
             sb.append(" normArr=").append(org.lwjgl.opengl.GL11.glIsEnabled(org.lwjgl.opengl.GL11.GL_NORMAL_ARRAY));
             java.nio.FloatBuffer cn = org.lwjgl.BufferUtils.createFloatBuffer(16);
-            org.lwjgl.opengl.GL11.glGetFloat(org.lwjgl.opengl.GL11.GL_CURRENT_NORMAL, cn);
+            org.lwjgl.opengl.GL11.glGetFloatv(org.lwjgl.opengl.GL11.GL_CURRENT_NORMAL, cn);
             sb.append(String.format(" curNormal=(%.2f,%.2f,%.2f)", cn.get(0), cn.get(1), cn.get(2)));
             // First UP-facing quad's UV corners (DefaultVertexFormats.ITEM stride = 7 ints; UV floats at ints 4..5).
             java.util.List<net.minecraft.client.renderer.block.model.BakedQuad> quads =

@@ -14,7 +14,9 @@ import java.util.ArrayList;
  * Nvidium M2 — mirrors built section geometry into the GPU-resident arena and frees it on unload. Passive: vanilla
  * Sodium rendering is unchanged; this only shadows the data. Active only when {@link NvidiumBackend#MIRROR}.
  */
-@Mixin(RenderSectionManager.class)
+// remap = false: the target is this mod's own class — it has no MCP/SRG mapping for the Mixin annotation
+// processor to look up.
+@Mixin(value = RenderSectionManager.class, remap = false)
 public class MixinRenderSectionManagerNvidium {
     @Inject(method = "processChunkBuildResults", at = @At("RETURN"))
     private void yumelium$mirrorBuildResults(ArrayList<ChunkBuildOutput> results, CallbackInfo ci) {

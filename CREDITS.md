@@ -25,7 +25,8 @@ the following projects:
 ## Template (MIT)
 
 - **[CleanroomModTemplate](https://github.com/CleanroomMC/CleanroomModTemplate)** — kappa-maintainer / CleanroomMC.
-  Build scaffolding (Gradle setup, Unimined fork wiring). Original notice:
+  Build scaffolding (Gradle setup; its Unimined fork wiring has since been replaced by CleanroomGradle). Original
+  notice:
 
   > MIT License — Copyright (c) 2025 kappa-maintainer.
   > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated

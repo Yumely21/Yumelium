@@ -1,8 +1,9 @@
 {
   "required": true,
   "package": "com.yumelium.yumelium.mixin.late",
-  "compatibilityLevel": "JAVA_8",
+  "compatibilityLevel": "JAVA_25",
   "target": "@env(DEFAULT)",
+  "refmap": "yumelium.refmap.json",
   "client": [
     "MixinDecayRenderHandlerFirstPerson",
     "MixinLayerDecaySkinLayers",

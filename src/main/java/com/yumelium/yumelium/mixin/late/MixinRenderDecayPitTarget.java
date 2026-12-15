@@ -2,6 +2,7 @@ package com.yumelium.yumelium.mixin.late;
 
 import com.yumelium.yumelium.client.entity.ProceduralGeometryCache;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
@@ -34,7 +35,11 @@ import org.spongepowered.asm.mixin.injection.Redirect;
  * their source names in the reobf jar; only the synthetic bridges are renamed). {@code require = 1} each: a miss
  * means the mod changed shape and the bug is back — fail loudly.</p>
  */
-@Mixin(targets = "thebetweenlands.client.render.entity.RenderDecayPitTarget")
+// @Pseudo: the Betweenlands class is not on the compile classpath (the Mixin annotation processor would
+// reject the string target otherwise). At runtime this config is only queued when Betweenlands is loaded.
+// remap = false: every name here is Betweenlands' own (see above) — nothing for the annotation processor to map.
+@Pseudo
+@Mixin(targets = "thebetweenlands.client.render.entity.RenderDecayPitTarget", remap = false)
 public class MixinRenderDecayPitTarget {
     @Redirect(method = "doRender(Lthebetweenlands/common/entity/EntityDecayPitTarget;DDDFF)V",
             at = @At(value = "INVOKE", target = "Lthebetweenlands/util/RenderUtils;getFrameCounter()I"),

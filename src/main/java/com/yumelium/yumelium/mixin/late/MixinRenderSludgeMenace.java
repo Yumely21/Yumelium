@@ -2,6 +2,7 @@ package com.yumelium.yumelium.mixin.late;
 
 import com.yumelium.yumelium.client.entity.ProceduralGeometryCache;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
@@ -32,7 +33,11 @@ import org.spongepowered.asm.mixin.injection.Redirect;
  * is Betweenlands' own static — nothing here needs MCP/SRG remapping, so dev and production match by construction.
  * {@code require = 1}: a miss means the mod changed shape and the invisibility bug is back — fail loudly.</p>
  */
-@Mixin(targets = "thebetweenlands.client.render.entity.RenderSludgeMenace")
+// @Pseudo: the Betweenlands class is not on the compile classpath (the Mixin annotation processor would
+// reject the string target otherwise). At runtime this config is only queued when Betweenlands is loaded.
+// remap = false: every name here is Betweenlands' own (see above) — nothing for the annotation processor to map.
+@Pseudo
+@Mixin(targets = "thebetweenlands.client.render.entity.RenderSludgeMenace", remap = false)
 public class MixinRenderSludgeMenace {
     @Redirect(method = "doRender(Lthebetweenlands/common/entity/mobs/EntityWallLivingRoot;DDDFF)V",
             at = @At(value = "INVOKE", target = "Lthebetweenlands/util/RenderUtils;getFrameCounter()I"),

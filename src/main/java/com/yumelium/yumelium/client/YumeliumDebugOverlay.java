@@ -122,7 +122,7 @@ public class YumeliumDebugOverlay {
                 org.lwjgl.opengl.GL13.glActiveTexture(org.lwjgl.opengl.GL13.GL_TEXTURE0 + unit);
                 boolean tex2d = org.lwjgl.opengl.GL11.glIsEnabled(org.lwjgl.opengl.GL11.GL_TEXTURE_2D);
                 m.clear();
-                org.lwjgl.opengl.GL11.glGetFloat(org.lwjgl.opengl.GL11.GL_TEXTURE_MATRIX, m);
+                org.lwjgl.opengl.GL11.glGetFloatv(org.lwjgl.opengl.GL11.GL_TEXTURE_MATRIX, m);
                 boolean identity = Math.abs(m.get(0) - 1.0F) < 1e-4F && Math.abs(m.get(5) - 1.0F) < 1e-4F
                         && Math.abs(m.get(12)) < 1e-4F && Math.abs(m.get(13)) < 1e-4F;
                 sb.append(String.format(" | unit%d: tex2D=%b texMatrix=%s(m00=%.4f m30=%.4f)",
@@ -143,7 +143,7 @@ public class YumeliumDebugOverlay {
                             org.lwjgl.opengl.GL11.glGetInteger(org.lwjgl.opengl.GL11.GL_CULL_FACE_MODE)))
                     .append(" | depthRange=");
             java.nio.FloatBuffer dr = org.lwjgl.BufferUtils.createFloatBuffer(16);
-            org.lwjgl.opengl.GL11.glGetFloat(org.lwjgl.opengl.GL11.GL_DEPTH_RANGE, dr);
+            org.lwjgl.opengl.GL11.glGetFloatv(org.lwjgl.opengl.GL11.GL_DEPTH_RANGE, dr);
             sb.append(String.format("[%.3f,%.3f]", dr.get(0), dr.get(1)))
                     .append(" | boundTex0=").append(boundTex);
             me.jellysquid.mods.sodium.client.SodiumClientMod.logger().info(sb.toString());

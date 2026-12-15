@@ -170,7 +170,7 @@ public final class ProceduralGeometryCache {
         if (diagShouldLog()) {
             diagLines++;
             java.nio.FloatBuffer mv = java.nio.ByteBuffer.allocateDirect(64).order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer();
-            GL11.glGetFloat(GL11.GL_MODELVIEW_MATRIX, mv);
+            GL11.glGetFloatv(GL11.GL_MODELVIEW_MATRIX, mv);
             String pass = "off";
             String entPass = "?";
             try {

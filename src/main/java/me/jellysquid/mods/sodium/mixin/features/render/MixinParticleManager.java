@@ -37,11 +37,20 @@ public class MixinParticleManager {
         }
     }
 
-    @Inject(method = {
-            "addBlockHitEffects(Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/math/RayTraceResult;)V",
-            "addBlockHitEffects(Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;)V"
-    }, at = @At("HEAD"), cancellable = true)
+    // Two separate injectors on purpose: the (BlockPos, EnumFacing) overload is vanilla and must be remapped to
+    // its SRG name, while the (BlockPos, RayTraceResult) overload is FORGE-ADDED — it has no SRG mapping and keeps
+    // its name in production, so it needs remap = false (the Mixin annotation processor rejects it otherwise).
+    @Inject(method = "addBlockHitEffects(Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/EnumFacing;)V",
+            at = @At("HEAD"), cancellable = true)
     private void yumelium$toggleBlockBreaking(CallbackInfo ci) {
+        if (!SodiumClientMod.options().yumeliumPlus.particleBlockBreaking) {
+            ci.cancel();
+        }
+    }
+
+    @Inject(method = "addBlockHitEffects(Lnet/minecraft/util/math/BlockPos;Lnet/minecraft/util/math/RayTraceResult;)V",
+            at = @At("HEAD"), cancellable = true, remap = false)
+    private void yumelium$toggleBlockBreakingForge(CallbackInfo ci) {
         if (!SodiumClientMod.options().yumeliumPlus.particleBlockBreaking) {
             ci.cancel();
         }

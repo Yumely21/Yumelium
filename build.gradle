@@ -2,17 +2,9 @@ plugins {
     id 'java'
     id 'java-library'
     id 'maven-publish'
-    id 'com.gradleup.shadow' version '9.4.1'
-    id 'org.jetbrains.gradle.plugin.idea-ext' version '1.4.1'
-    id 'xyz.wagyourtail.unimined' version '1.4.23-kappa'
+    // Cleanroom 0.7+ toolchain; its version is pinned by the settings plugin in settings.gradle.
+    id 'com.cleanroommc.cleanroomgradle'
     id 'net.kyori.blossom' version '2.2.0'
-}
-
-import org.jetbrains.gradle.ext.Gradle
-
-ext {
-    //noinspection GroovyAssignabilityCheck
-    access_transformer_locations = "${mod_id}_at.cfg"
 }
 
 version = mod_version
@@ -34,72 +26,32 @@ java {
     }
 }
 
-configurations {
-    contain
-    implementation.extendsFrom(contain)
-    modCompileOnly
-    compileOnly.extendsFrom(modCompileOnly)
-    modRuntimeOnly
-    runtimeOnly.extendsFrom(modRuntimeOnly)
-}
+// The access transformer is written in MCP names and lives at src/main/resources/META-INF/<name>.
+// CleanroomGradle applies it to the dev Minecraft jar; reobfJar renames it to SRG inside the production
+// jar (it finds the file through the FMLAT manifest attribute below).
+def accessTransformerName = "${mod_id}_at.cfg"
 
-def remapTaskName = enable_shadow.toBoolean() ? "remapShadowJar" : "remapJar"
+// EARLY mixin configs. They are registered in TWO places that must stay in step:
+//   - the dev runs' crl.dev.mixin system property (a classes directory has no manifest to read), and
+//   - the MixinConfigs manifest attribute of the built jar.
+// yumelium-late.mixins.json is deliberately NOT here: YumeliumLateMixins (ILateMixinLoader) queues it
+// once the mod list is known, because it targets other mods' classes.
+def earlyMixinConfigs = ["${mod_id}.mixins.json", "${mod_id}-sodium.mixins.json", "${mod_id}-lithium.mixins.json"]
 
-//noinspection GroovyAssignabilityCheck
-unimined.minecraft {
-    version "1.12.2"
-
-    mappings {
-        mcp("stable", "39-1.12")
-    }
-
-    cleanroom {
-        if (use_access_transformer.toBoolean()) {
-            accessTransformer "${rootProject.projectDir}/src/main/resources/$access_transformer_locations"
-        }
-        loader "0.5.14-alpha"
-        runs.all {
-            args += ['--username', minecraft_username]
-            // NVIDIA GL shader DISK CACHE off for dev runs: a poisoned cache entry (driver 32.0.16.1074) crash-looped
-            // nvoglv64.dll on the cache-HIT load path (access violation at the SAME fault offset every launch, ~2s
-            // after world load when the lazy terrain/water programs are looked up). Wiping the cache "fixed" exactly
-            // one full-compile run, then the freshly written entry crashed the next launch — so keep the cache off
-            // for this GL-heavy dev workload. Costs a few seconds of shader compiles per launch.
-            environment("__GL_SHADER_DISK_CACHE", "0")
-            def extraArgs = extra_jvm_args
-            if (extraArgs != null && !extraArgs.trim().isEmpty()) {
-                jvmArgs += extraArgs.trim().split("\\s+").toList()
-            }
-            if (enable_foundation_debug.toBoolean()) {
-                systemProperty("foundation.dump", "true")
-                systemProperty("foundation.verbose", "true")
-            }
-            if (is_coremod.toBoolean()) {
-                systemProperty("fml.coreMods.load", coremod_plugin_class_name)
-            }
-            systemProperty("crl.dev.mixin", "${mod_id}.mixins.json,${mod_id}-sodium.mixins.json,${mod_id}-lithium.mixins.json")
-            return
-        }
-    }
-
-    defaultRemapJar = false
-
-    String jarTaskName = enable_shadow.toBoolean() ? "shadowJar" : "jar"
-
-    remap(tasks.named(jarTaskName).get()) {
-        mixinRemap {
-            enableBaseMixin()
-            enableMixinExtra()
-        }
-    }
-
-    mods {
-        remap(configurations.modCompileOnly)
-        remap(configurations.modRuntimeOnly)
-    }
+// Compile-only stubs for loader APIs that exist at runtime but are hidden from the userdev compile classpath
+// (currently MixinBooter's ILateMixinLoader — see src/stubs/java). Never packaged: only `main` goes in the jar.
+sourceSets {
+    stubs
 }
 
 dependencies {
+    compileOnly sourceSets.stubs.output
+
+    implementation cleanroom.userdev(cleanroom_version) {
+        if (use_access_transformer.toBoolean()) {
+            accessTransformers.from("src/main/resources/META-INF/${accessTransformerName}")
+        }
+    }
     if (use_asset_mover.toBoolean()) {
         implementation "com.cleanroommc:assetmover:${asset_mover_version}"
     }
@@ -111,8 +63,52 @@ dependencies {
 
 apply from: 'gradle/scripts/dependencies.gradle'
 
-processResources {
-    rename '(.+_at.cfg)', 'META-INF/$1'
+// Shared by runClient and runServer. Each closure runs with the run task (a JavaExec) as its delegate.
+def configureDevRun = { task ->
+    def extraArgs = extra_jvm_args == null ? [] : extra_jvm_args.trim().tokenize()
+    // The toolchain gives runs a 1G heap by default; honour an -Xmx in extra_jvm_args through
+    // maxHeapSize so the command line does not carry two competing -Xmx flags.
+    def heap = extraArgs.find { it.startsWith('-Xmx') }
+    if (heap != null) {
+        task.maxHeapSize = heap.substring('-Xmx'.length())
+        extraArgs = extraArgs - heap
+    }
+    task.jvmArgs extraArgs
+    // NVIDIA GL shader DISK CACHE off for dev runs: a poisoned cache entry (driver 32.0.16.1074) crash-looped
+    // nvoglv64.dll on the cache-HIT load path (access violation at the SAME fault offset every launch, ~2s
+    // after world load when the lazy terrain/water programs are looked up). Wiping the cache "fixed" exactly
+    // one full-compile run, then the freshly written entry crashed the next launch — so keep the cache off
+    // for this GL-heavy dev workload. Costs a few seconds of shader compiles per launch.
+    task.environment('__GL_SHADER_DISK_CACHE', '0')
+    if (enable_foundation_debug.toBoolean()) {
+        task.systemProperty('foundation.dump', 'true')
+        task.systemProperty('foundation.verbose', 'true')
+    }
+    if (is_coremod.toBoolean()) {
+        task.systemProperty('fml.coreMods.load', coremod_plugin_class_name)
+    }
+    task.systemProperty('crl.dev.mixin', earlyMixinConfigs.join(','))
+}
+
+cleanroom {
+    runs {
+        client {
+            configure {
+                username = minecraft_username
+                configureDevRun(delegate)
+            }
+        }
+        server {
+            configure {
+                configureDevRun(delegate)
+            }
+        }
+    }
+}
+
+// Upstream template workaround ("fundamental Foundation issue"): dev launches need it.
+tasks.withType(JavaExec).configureEach {
+    systemProperty 'foundation.loadsall', 'true'
 }
 
 sourceSets {
@@ -139,89 +135,135 @@ sourceSets {
     }
 }
 
-idea {
-    module {
-        inheritOutputDirs = true
-    }
-    project {
-        settings {
-            runConfigurations {
-                '1. Build'(Gradle) {
-                    taskNames = ["build"]
-                }
-                '2. Run Client'(Gradle) {
-                    taskNames = ["runClient"]
-                }
-                '3. Run Server'(Gradle) {
-                    taskNames = ["runServer"]
-                }
-            }
-            compiler.javac {
-                afterEvaluate {
-                    javacAdditionalOptions = '-encoding utf8'
-                    moduleJavacAdditionalOptions = [
-                            (project.name + '.main'): tasks.compileJava.options.compilerArgs.collect { "\"${it}\"" }.join(' ')
-                    ]
-                }
-            }
-        }
-    }
-}
-
-if (!enable_shadow.toBoolean()) {
-    shadowJar.enabled = false
-}
-
 compileJava {
     sourceCompatibility = targetCompatibility = JavaVersion.VERSION_25
 }
 
-jar {
-    archiveClassifier = 'dev'
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
-    if (configurations.contain.size() > 0) {
-        into('/') {
-            from configurations.contain
-        }
+// --- Mixin member reobfuscation -----------------------------------------------------------------------------
+// CleanroomGradle 0.29.0 hands the Mixin annotation processor only -AreobfTsrgFile/-AoutRefMapFile. The refmap
+// covers injector/@At targets, but a mixin's OWN @Shadow/@Overwrite members kept their MCP names in reobfJar
+// (mcp2srg cannot reach them — a mixin class does not extend its target). Production Cleanroom runs SRG names
+// and looks those members up literally, so such a jar dies with InvalidMixinException at the first target class
+// load (37 members in 12 mixins here; dev never notices, it runs MCP names). The AP writes exactly those member
+// mappings when given -AoutTsrgFile; they are merged into reobfJar's map — what MixinGradle and unimined do.
+// Dev runs and the -mcp jar are untouched: they use build/classes and the plain jar.
+abstract class MixinOutTsrgArgument implements CommandLineArgumentProvider {
+    @OutputFile
+    abstract RegularFileProperty getOutputFile()
+
+    @Override
+    Iterable<String> asArguments() {
+        return ["-AoutTsrgFile=${outputFile.get().asFile.absolutePath}".toString()]
     }
-    doFirst {
-        manifest {
-            def attribute_map = [:]
-            attribute_map['ModType'] = "CRL"
-            attribute_map['MixinConfigs'] = "${mod_id}.mixins.json,${mod_id}-sodium.mixins.json,${mod_id}-lithium.mixins.json"
-            if (configurations.contain.size() > 0) {
-                attribute_map['ContainedDeps'] = configurations.contain.collect { it.name }.join(' ')
-                attribute_map['NonModDeps'] = true
+}
+
+abstract class MergeReobfMappings extends DefaultTask {
+    @InputFile @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getBaseMappings()
+
+    @InputFiles @PathSensitive(PathSensitivity.NONE)
+    abstract ConfigurableFileCollection getMixinMappings()
+
+    @OutputFile
+    abstract RegularFileProperty getOutputFile()
+
+    @TaskAction
+    void merge() {
+        def sb = new StringBuilder(baseMappings.get().asFile.getText('UTF-8'))
+        if (sb.length() > 0 && sb.charAt(sb.length() - 1) != ('\n' as char)) sb.append('\n')
+        // AP lines "<mixinClass> <mcpName> [<desc>] <srgName>" -> TSRG v1 class blocks appended after mcp2srg.
+        Map<String, List<String>> byClass = new LinkedHashMap<>()
+        mixinMappings.files.findAll { it.isFile() }.each { f ->
+            f.eachLine('UTF-8') { String line ->
+                String[] p = line.trim().split(/\s+/)
+                if (p.length < 3 || p.length > 4) {
+                    if (line.trim()) throw new GradleException("Unexpected Mixin AP mapping line in ${f}: '${line}'")
+                    return
+                }
+                byClass.computeIfAbsent(p[0]) { [] } << p[1..-1].join(' ')
             }
-            if (is_coremod.toBoolean()) {
-                attribute_map['FMLCorePlugin'] = coremod_plugin_class_name
-                if (coremod_includes_mod.toBoolean()) {
-                    attribute_map['FMLCorePluginContainsFMLMod'] = true
+        }
+        int count = byClass.values().sum(0) { it.size() } as int
+        if (count == 0) {
+            // Zero is never right for this project, and it is exactly the silent failure this block exists to
+            // prevent: -AoutTsrgFile no longer reaches the annotation processor, so the jar would ship MCP names.
+            throw new GradleException('The Mixin annotation processor wrote no member mappings (-AoutTsrgFile did '
+                    + 'not take effect?) — the reobfuscated jar would keep MCP-named @Shadow/@Overwrite members.')
+        }
+        byClass.each { cls, members ->
+            sb.append(cls).append(' ').append(cls).append('\n')
+            members.unique().each { sb.append('\t').append(it).append('\n') }
+        }
+        def out = outputFile.get().asFile
+        out.parentFile.mkdirs()
+        out.setText(sb.toString(), 'UTF-8')
+        logger.lifecycle("mergeReobfMappings: ${count} mixin member mapping(s) in ${byClass.size()} class(es)")
+    }
+}
+
+def mixinMemberTsrg = layout.buildDirectory.file('mixin/mixin-members.tsrg')
+
+tasks.named('compileJava', JavaCompile) {
+    def arg = objects.newInstance(MixinOutTsrgArgument)
+    arg.outputFile.set(mixinMemberTsrg)
+    options.compilerArgumentProviders.add(arg)
+}
+
+def mergeReobfMappings = tasks.register('mergeReobfMappings', MergeReobfMappings) {
+    baseMappings.set(tasks.named('extractUserdevMcpToSrg').flatMap { it.output })
+    mixinMappings.from(files(mixinMemberTsrg).builtBy('compileJava'))
+    outputFile.set(layout.buildDirectory.file('mixin/reobf-mcp2srg-with-mixins.tsrg'))
+}
+
+tasks.named('reobfJar') {
+    def merged = mergeReobfMappings.flatMap { it.outputFile }
+    map.setFrom(merged)  // replaces CleanroomGradle's map.setFrom(mcp2srg), whose configure action runs first
+    doFirst('assertMergedReobfMap') {
+        if (map.singleFile != merged.get().asFile)
+            throw new GradleException("reobfJar map is ${map.singleFile}, expected ${merged.get().asFile}")
+    }
+    // Read back what is about to ship: every member the AP mapped must carry its SRG name in the output jar.
+    // Read-only on purpose (rewriting the jar after reobfJar would invalidate CleanroomGradle's digest step).
+    doLast('verifyMixinMembersReobfuscated') {
+        def problems = []
+        new java.util.zip.ZipFile(output.get().asFile).withCloseable { zip ->
+            mixinMemberTsrg.get().asFile.eachLine('UTF-8') { String line ->
+                String[] p = line.trim().split(/\s+/)
+                if (p.length < 3) return
+                String cls = p[0], mcp = p[1], srg = p[p.length - 1]
+                if (mcp == srg) return
+                def entry = zip.getEntry(cls + '.class')
+                if (entry == null) {
+                    problems << "${cls}: class is missing from the jar"
+                } else if (!new String(zip.getInputStream(entry).bytes, 'ISO-8859-1').contains(srg)) {
+                    problems << "${cls}: ${mcp} was not renamed to ${srg}"
                 }
             }
-            if (use_access_transformer.toBoolean()) {
-                attribute_map['FMLAT'] = access_transformer_locations
-            }
-            attributes(attribute_map)
         }
+        if (!problems.isEmpty())
+            throw new GradleException("reobfJar left MCP-named mixin members:\n  " + problems.join('\n  '))
     }
-    finalizedBy(tasks.named(remapTaskName).get())
 }
 
-
-shadowJar {
-    //noinspection GroovyAssignabilityCheck,GroovyAccessibility
-    configurations = [project.configurations.shadow]
-    archiveClassifier = "shadow"
-}
-
-
-tasks.named(remapTaskName).configure {
-    doFirst {
-        logging.captureStandardOutput LogLevel.INFO
-    }
-    doLast {
-        logging.captureStandardOutput LogLevel.QUIET
+// build/libs gets two jars: <name>-<version>-mcp.jar (MCP names, what dev runs use) and
+// <name>-<version>.jar (reobfJar output, SRG names — the one to ship).
+jar {
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    manifest {
+        def attribute_map = [:]
+        attribute_map['ModType'] = 'CRL'
+        attribute_map['MixinConfigs'] = earlyMixinConfigs.join(',')
+        if (is_coremod.toBoolean()) {
+            attribute_map['FMLCorePlugin'] = coremod_plugin_class_name
+            if (coremod_includes_mod.toBoolean()) {
+                attribute_map['FMLCorePluginContainsFMLMod'] = true
+                attribute_map['ForceLoadAsMod'] = true
+            }
+        }
+        if (use_access_transformer.toBoolean()) {
+            attribute_map['FMLAT'] = accessTransformerName
+        }
+        attributes(attribute_map)
     }
 }
 

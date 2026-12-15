@@ -202,16 +202,14 @@ public final class RenderTargets {
         System.arraycopy(resolved, 0, CLEAR, 0, Math.min(resolved.length, NUM_COLORTEX));
     }
 
-    /** Per-index mipmap flag: a colortex a pass declares {@code colortexNMipmapEnabled = true} needs a real mip pyramid so
-     * the pack's {@code texture2DLod(colortexN, uv, lod)} reads (bloom / atmospheric downsampling) sample a proper mip
-     * instead of garbage → the blocky noise around bright areas (the sun). Complementary requests it for colortex0
-     * (deferred1/composite3/composite4) and colortex3 (composite6). Such textures get a mip-capable filter at creation and
-     * are re-mipmapped ({@link #generateMipmap}) right before a pass that reads them mipmapped. */
-    private static final boolean[] MIPMAPPED = new boolean[NUM_COLORTEX];
-    static {
-        MIPMAPPED[0] = true;
-        MIPMAPPED[3] = true;
-    }
+    // Mip pyramids are PACK-DRIVEN: a pass that declares {@code colortexNMipmapEnabled = true} reads that buffer with
+    // {@code texture2DLod(colortexN, uv, lod)} (bloom, atmospheric downsampling, roughness-blurred reflections) and
+    // needs a real pyramid — without one the lod is ignored and the read point-samples level 0. IrisPipeline parses
+    // the request list per pass (parseMipmaps) and brackets the draw with enableMipmapRead/disableMipmapRead for
+    // exactly those indices. There used to be a static whitelist here ({0, 3} — what Complementary r5.8 asked for),
+    // which silently dropped every other request: r5.10's composite reads its rough reflections from colortex5 that
+    // way, and BSL asks for colortex1/5/6/9. No per-texture preparation is needed: the colour textures are mutable
+    // level-0 glTexImage2D allocations, so glGenerateMipmap creates the remaining levels on first use.
 
     /** Per-index LINEAR-filter flag. Iris' default colortex filter is LINEAR; we use NEAREST, which is fine for the
      * texelFetch/1:1 reads but WRONG for a buffer a pass samples at FRACTIONAL coords.
@@ -1373,8 +1371,8 @@ public final class RenderTargets {
      * fractional auto-LOD (&gt;0), and across the ~10-pass composite chain that compounds into a heavily blurred scene.</p>
      */
     public void enableMipmapRead(int i) {
-        if (!MIPMAPPED[i]) {
-            return;
+        if (i < 0 || i >= NUM_COLORTEX) {
+            return; // a pack naming a colortex this host does not allocate
         }
         GL13.glActiveTexture(GL13.GL_TEXTURE0 + COLORTEX_UNIT0 + i);
         GL11.glBindTexture(GL11.GL_TEXTURE_2D, front(i));
@@ -1387,7 +1385,7 @@ public final class RenderTargets {
      * {@code texture2D} reads (and the final display) sample level 0. The base is {@code GL_LINEAR} for a LINEAR-flagged
      * buffer (e.g. colortex3, whose bloom tiles must stay bilinear for the next frame's upsample) else {@code GL_NEAREST}. */
     public void disableMipmapRead(int i) {
-        if (!MIPMAPPED[i]) {
+        if (i < 0 || i >= NUM_COLORTEX) {
             return;
         }
         GL13.glActiveTexture(GL13.GL_TEXTURE0 + COLORTEX_UNIT0 + i);

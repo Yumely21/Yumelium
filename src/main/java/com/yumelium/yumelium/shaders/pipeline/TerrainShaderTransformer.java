@@ -263,7 +263,7 @@ public final class TerrainShaderTransformer {
                 ? "in vec2 signMidCoordPos;\nflat in vec2 absMidCoordPos;\n"
                 : "";
         String glassResample = connectedGlass
-                ? "        if (mat == 30008 || mat >= 31000) {\n" +
+                ? "        if (mat == 30008 || mat == 30009 || mat >= 31000) {\n" + // r5.10 added 30009 (tinted glass pane)
                   // DoSimpleConnectedGlass (connectedGlass.glsl:26-34): midCoord = uv - sign*abs (the sprite centre
                   // from mc_midTexCoord), nudged -0.125*halfSize toward the interior, sampled at LOD 0 → borderless.
                   "            vec2 yl_mid = iris_dbgUV - signMidCoordPos * absMidCoordPos - 0.00001;\n" +
@@ -376,7 +376,7 @@ public final class TerrainShaderTransformer {
             "        c1.rgb = mix(vec3(1.0), c1.rgb, pow(c1.a, (1.0 - c1.a) * 0.5) * 1.05);\n" +
             "        c1.rgb *= 1.0 - pow(c1.a, 64.0);\n" +
             "        c1.rgb *= 0.1;\n" +
-            "        float salsA = (mat == 30008 || mat >= 31000) ? 0.25 : 0.25 + max(position.y * 0.05, 0.0);\n" +
+            "        float salsA = (mat == 30008 || mat == 30009 || mat >= 31000) ? 0.25 : 0.25 + max(position.y * 0.05, 0.0);\n" +
             "        gl_FragData[0] = vec4(c1.rgb, c1.a);\n" +
             "        gl_FragData[1] = vec4(normalize(c1.rgb + 1e-5) * 0.5, salsA);\n" +
             "    } else {\n" +
@@ -466,11 +466,6 @@ public final class TerrainShaderTransformer {
         return FRAGMENT_PREAMBLE + body + FRAGMENT_MAIN_WRAPPER;
     }
 
-    /**
-     * Light-touch fragment transform for real packs (#130+): just the compat version header + map the pack's block/
-     * lightmap samplers to Sodium's. The pack keeps its own {@code gl_FragData[n]} multi-buffer writes, {@code texture2D}/
-     * {@code texture2DLod}, and its own G-buffer outputs (no wrapper, no forced {@code out fragColor}).
-     */
     /** DIAGNOSTIC: override the terrain fragment to output the RAW atlas sample (bypassing the pack's color processing),
      * to isolate whether a "gray terrain" is the texture/UV itself or the pack's IPBR/material processing. */
     private static final boolean DEBUG_RAW_TEX = false;
@@ -493,6 +488,29 @@ public final class TerrainShaderTransformer {
      * ShaderChunkRenderer writes its own iris_water_dump pair in its catch block when a compile actually fails. */
     private static final boolean DIAG_DUMP_TRANSFORMED = false;
 
+    /** The marker comment Complementary puts on its terrain albedo discard. */
+    private static final String TERRAIN_DISCARD_MARKER = "6WIR4HT23";
+
+    /**
+     * Complementary's marked terrain discard, in both layouts the pack has shipped:
+     * <pre>
+     *   if (color.a &lt;= 0.00001) discard; // 6WIR4HT23        r5.8.x — marker as a trailing comment
+     *
+     *   // 6WIR4HT23                                           r5.10  — marker on its own line above
+     *   if (color.a &lt;= 0.00001) discard;
+     * </pre>
+     * The marker must be adjacent in one of those two positions, so an unrelated discard is never hit. Matched
+     * against include-inlined source, hence the CRLF tolerance.
+     */
+    private static final Pattern TERRAIN_DISCARD_ANCHOR = Pattern.compile(
+            "//[ \\t]*" + TERRAIN_DISCARD_MARKER + "[ \\t]*\\r?\\n[ \\t]*if \\(color\\.a <= 0\\.00001\\) discard;"
+            + "|if \\(color\\.a <= 0\\.00001\\) discard;[ \\t]*//[ \\t]*" + TERRAIN_DISCARD_MARKER);
+
+    /**
+     * Light-touch fragment transform for real packs (#130+): just the compat version header + map the pack's block/
+     * lightmap samplers to Sodium's. The pack keeps its own {@code gl_FragData[n]} multi-buffer writes, {@code texture2D}/
+     * {@code texture2DLod}, and its own G-buffer outputs (no wrapper, no forced {@code out fragColor}).
+     */
     private static String transformFragmentLegacy(String packFragment, String what) {
         String body = stripVersion(packFragment);
         body = replaceWord(body, "gtexture", "u_BlockTex");
@@ -522,13 +540,15 @@ public final class TerrainShaderTransformer {
         // the anchor loses only this hardening, and the miss is logged loudly below.
         boolean genericCutout = false;
         if ("terrain".equals(what)) {
-            String anchor = "if (color.a <= 0.00001) discard; // 6WIR4HT23";
+            // The anchor is the pack's MARKED terrain discard, accepted in both layouts it has shipped with (see
+            // TERRAIN_DISCARD_ANCHOR). r5.10 moved the marker onto its own line; the old single-line match then
+            // silently dropped Complementary onto the generic wrapper below and lost the AF sqrt-undo.
             // With ANISOTROPIC_FILTER on, `color` came from the pack's textureAF, which boosts every sample's alpha
             // with sqrt() ("Tweak to make cutout blocks look fuller in the distance") — so color.a ≈ avg(sqrt(raw)),
             // and a modded texture's raw-0.02 "transparent" texel arrives here as ~0.14, sailing over the 0.1 cutoff
             // that kills it in every other renderer. Compare the SQUARE under AF to undo the boost and test the
             // effective raw alpha; without AF, color.a IS the raw alpha and is compared directly.
-            String replaced = body.replace(anchor,
+            String cutoffBlock =
                     "\n"
                     + "#if ANISOTROPIC_FILTER == 0\n"
                     + "    if (color.a <= max(0.00001, iris_AlphaCutoff)) discard; // 6WIR4HT23 [+ yumelium per-material cutoff]\n"
@@ -553,15 +573,29 @@ public final class TerrainShaderTransformer {
                             ? "    if (iris_AlphaCutoff > 0.05) { if (color.a <= 0.9) discard;"
                               + " color.rgb = vec3(0.0, 1.0, 0.0); } // [yumelium DIAG] extreme discard + green survivors\n"
                             : "")
-                    + "    if (iris_AlphaCutoff > 0.05) color.a = 1.0; // [yumelium] cutout survivors draw OPAQUE (fixed-function parity)\n");
+                    + "    if (iris_AlphaCutoff > 0.05) color.a = 1.0; // [yumelium] cutout survivors draw OPAQUE (fixed-function parity)\n";
+            java.util.regex.Matcher discardSite = TERRAIN_DISCARD_ANCHOR.matcher(body);
+            String replaced = discardSite.find()
+                    ? discardSite.replaceAll(java.util.regex.Matcher.quoteReplacement(cutoffBlock))
+                    : body;
             if (replaced.equals(body)) {
                 // Not a Complementary-family fragment. Packs like BSL ship NO in-shader terrain discard at all —
                 // they rely on the host GL alpha test (OptiFine default GREATER 0.1), which the pack terrain pass
                 // does not run with, so every transparent leaf/grass texel would rasterize opaque. Engage the
                 // generic per-material cutout wrapper below instead (the tail chain applies it).
                 genericCutout = true;
-                me.jellysquid.mods.sodium.client.SodiumClientMod.logger().info(
-                        "[Yumelium] no Complementary terrain-discard anchor — generic per-material cutout wrapper engaged");
+                if (body.contains(TERRAIN_DISCARD_MARKER)) {
+                    // The marker IS there, so this is a Complementary-family pack whose discard statement moved
+                    // again: the wrapper keeps cutouts working, but the AF sqrt-undo and the cutout DIAG mode are
+                    // lost until TERRAIN_DISCARD_ANCHOR learns the new layout. Say so loudly.
+                    me.jellysquid.mods.sodium.client.SodiumClientMod.logger().warn(
+                            "[Yumelium] terrain-discard marker " + TERRAIN_DISCARD_MARKER + " found but its discard"
+                            + " statement did not match (pack updated?) — generic cutout wrapper engaged; the"
+                            + " ANISOTROPIC_FILTER alpha fix is NOT applied");
+                } else {
+                    me.jellysquid.mods.sodium.client.SodiumClientMod.logger().info(
+                            "[Yumelium] no Complementary terrain-discard anchor — generic per-material cutout wrapper engaged");
+                }
             } else {
                 body = replaced;
             }
