@@ -13,6 +13,7 @@ import net.minecraft.client.renderer.GlStateManager;
 import net.minecraft.client.renderer.OpenGlHelper;
 import net.minecraft.client.renderer.RenderGlobal;
 import net.minecraft.client.renderer.RenderHelper;
+import net.minecraft.client.renderer.ViewFrustum;
 import net.minecraft.client.renderer.culling.ICamera;
 import net.minecraft.client.renderer.entity.RenderManager;
 import net.minecraft.client.settings.GameSettings;
@@ -29,6 +30,7 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.ModifyArg;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
@@ -64,6 +66,13 @@ public abstract class MixinRenderGlobal {
 
     @Shadow
     private int countEntitiesRendered;
+
+    @Shadow
+    private ViewFrustum viewFrustum;
+
+    /** One-shot latch of the {@code ViewFrustum} self-check in {@link #sodium$onReload}. */
+    @Unique
+    private static boolean yumelium$viewFrustumChecked;
 
     @Shadow
     protected abstract boolean isOutlineActive(Entity entityIn, Entity viewer, ICamera camera);
@@ -103,16 +112,46 @@ public abstract class MixinRenderGlobal {
         } finally {
             RenderDevice.exitManagedCode();
         }
+
+        // Self-check of sodium$nullifyBuiltChunkStorage below, which has no 'require': a stub grid is 16 RenderChunks.
+        // Anything larger means the injection did not apply (it failed silently once, for a whole release). Logged
+        // once per session, either way: the line is what a log reader has to go on.
+        if (!yumelium$viewFrustumChecked && this.viewFrustum != null) {
+            yumelium$viewFrustumChecked = true;
+            int count = this.viewFrustum.renderChunks.length;
+            if (count > 16) {
+                SodiumClientMod.logger().warn("[Yumelium] vanilla's chunk grid was NOT collapsed ({} RenderChunks at render distance {}): "
+                        + "the loadRenderers injection did not apply, or another mod replaced vanilla's ViewFrustum. Rendering is "
+                        + "unaffected, but that unused grid costs memory and time on every renderer reload.",
+                        count, this.mc.gameSettings.renderDistanceChunks);
+            } else {
+                SodiumClientMod.logger().info("[Yumelium] vanilla's chunk grid collapsed to {} RenderChunks (render distance {})",
+                        count, this.mc.gameSettings.renderDistanceChunks);
+            }
+        }
     }
 
     /**
      * Perf: stop vanilla from sizing its {@link net.minecraft.client.renderer.ViewFrustum} to the render distance —
      * Sodium's {@code RenderSectionManager} owns terrain, so vanilla's RenderChunk grid + its GL buffers are pure waste.
-     * Redirecting the ViewFrustum-sizing read of {@code renderDistanceChunks} (ordinal 1) to 0 collapses that grid to a
-     * negligible stub, freeing render-distance²×16 RenderChunks worth of heap (→ more chunk-builder threads, less GC).
+     * Passing 0 as the render distance to the {@code ViewFrustum} constructor collapses that grid to a negligible stub:
+     * 1×16×1 = 16 RenderChunks instead of (2·render-distance+1)²×16 (67,600 at render distance 32). Each RenderChunk
+     * that is not built saves its heap, four vertex buffers (four display lists when VBOs are off) and, on every
+     * renderer reload, one modelview read-back when it is created plus another when the grid is moved to the camera.
+     *
+     * <p>This used to be a {@code @Redirect} of the SECOND read of {@code GameSettings.renderDistanceChunks} in
+     * {@code loadRenderers} ({@code @At(FIELD, ordinal = 1)}), as upstream Sodium does. That form went dead, silently,
+     * with the toolchain of 0.1.5: its annotation processor writes field targets into the refmap with a match limit
+     * ({@code field_151451_c{,1}:I}), and Mixin stops searching after the first match of such a selector — before it
+     * looks at the ordinal — so a field ordinal of 1 or more can never be reached. The constructor call is what is
+     * meant anyway, and a method target carries no such limit. Do not go back to a field ordinal. Deliberately NOT
+     * {@code require = 1}: this is an optimisation, and a pack in which another mod replaces that constructor call
+     * should lose the optimisation, not crash; {@link #sodium$onReload} says so in the log instead.
      */
-    @Redirect(method = "loadRenderers", at = @At(value = "FIELD", target = "Lnet/minecraft/client/settings/GameSettings;renderDistanceChunks:I", ordinal = 1))
-    private int sodium$nullifyBuiltChunkStorage(GameSettings settings) {
+    @ModifyArg(method = "loadRenderers",
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/ViewFrustum;<init>(Lnet/minecraft/world/World;ILnet/minecraft/client/renderer/RenderGlobal;Lnet/minecraft/client/renderer/chunk/IRenderChunkFactory;)V"),
+            index = 1)
+    private int sodium$nullifyBuiltChunkStorage(int renderDistanceChunks) {
         return 0;
     }
 
