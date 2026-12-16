@@ -25,6 +25,8 @@ import net.minecraft.crash.CrashReport;
 import net.minecraft.crash.CrashReportCategory;
 import net.minecraft.tileentity.TileEntity;
 import net.minecraft.util.BlockRenderLayer;
+import me.jellysquid.mods.sodium.client.render.chunk.compile.pipeline.CustomBlockRenderer;
+import me.jellysquid.mods.sodium.client.render.chunk.terrain.material.DefaultMaterials;
 import net.minecraft.util.EnumBlockRenderType;
 import net.minecraft.util.ReportedException;
 import net.minecraft.util.math.BlockPos;
@@ -169,7 +171,8 @@ public class ChunkBuilderMeshingTask extends ChunkBuilderTask<ChunkBuildOutput> 
                             BlockRenderLayer forcedLayer =
                                     layerOverrides == null ? null : layerOverrides.get(blockState.getBlock());
                             for (BlockRenderLayer layer : BlockRenderLayer.values()) {
-                                boolean draw = !forgeFluidModel
+                                boolean draw = DefaultMaterials.isMapped(layer)
+                                        && !forgeFluidModel
                                         && !(embeddedFluidTranslucent && layer == BlockRenderLayer.TRANSLUCENT)
                                         && (forcedLayer != null
                                         ? layer == forcedLayer
@@ -179,6 +182,15 @@ public class ChunkBuilderMeshingTask extends ChunkBuilderTask<ChunkBuildOutput> 
                                     cache.getBlockRenderer().renderModel(context, buffers);
                                 }
                             }
+                        }
+
+                        // Blocks with a mod-added render type (CodeChickenLib's ICCBlockRenderer — every GregTech
+                        // machine, hatch and pipe) publish no baked quads; they draw imperatively into a vanilla
+                        // BufferBuilder via the replaced BlockRendererDispatcher. Without this they mesh to nothing and
+                        // are invisible. Additive branch: the MODEL path above is untouched.
+                        else if (CustomBlockRenderer.handles(blockState.getRenderType())) {
+                            cache.getCustomBlockRenderer().render(cache.getBlockRendererDispatcher(), slice,
+                                    blockState, blockPos, minX, minY, minZ, buffers);
                         }
 
                         // 1.12.2 fluids are blocks; render liquid geometry from the fluid block state. With shaders

@@ -3,7 +3,6 @@ package com.yumelium.yumelium;
 import net.minecraftforge.fml.common.Loader;
 import zone.rong.mixinbooter.ILateMixinLoader;
 
-import java.util.Collections;
 import java.util.List;
 
 /**
@@ -22,12 +21,20 @@ import java.util.List;
 public class YumeliumLateMixins implements ILateMixinLoader {
     @Override
     public List<String> getMixinConfigs() {
-        return Collections.singletonList("yumelium-late.mixins.json");
+        return List.of("yumelium-late.mixins.json", "yumelium-ccl.mixins.json");
     }
 
     @Override
     public boolean shouldMixinConfigQueue(String mixinConfig) {
-        // Every mixin in the late config targets Betweenlands renderers; without the mod there is nothing to patch.
-        return Loader.isModLoaded("thebetweenlands");
+        switch (mixinConfig) {
+            // Targets Betweenlands renderers; without the mod there is nothing to patch.
+            case "yumelium-late.mixins.json":
+                return Loader.isModLoaded("thebetweenlands");
+            // Brings CodeChickenLib's vertex lighting into our colour convention — see MixinLightMatrix.
+            case "yumelium-ccl.mixins.json":
+                return Loader.isModLoaded("codechickenlib");
+            default:
+                return false;
+        }
     }
 }

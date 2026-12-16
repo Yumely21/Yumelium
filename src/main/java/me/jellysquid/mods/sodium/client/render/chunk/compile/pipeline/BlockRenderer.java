@@ -219,17 +219,28 @@ public class BlockRenderer {
     }
 
     private static int blockId(BlockRenderContext ctx) {
-        IBlockState state = ctx.state();
+        com.yumelium.yumelium.shaders.pack.BlockIdMapper mapper = blockIdMapper;
+        if (mapper != null && isSoulFire(ctx)) {
+            int soulFireId = mapper.idForPackName("soul_fire"); // 0 if the pack has no such material → no emulation
+            if (soulFireId != 0) {
+                return soulFireId;
+            }
+        }
+        return blockId(ctx.state());
+    }
+
+    /**
+     * The {@code mc_Entity.x} id for a block state, position-independent.
+     *
+     * <p>Public so the other mesher paths ({@link CustomBlockRenderer}, for blocks that render imperatively rather than
+     * through baked quads) classify blocks the same way. Getting this wrong is not subtle: an unmapped opaque block that
+     * keeps id 0 reads to the pack as AIR rather than as a solid material — see the fallback at the end of this method.
+     */
+    public static int blockId(IBlockState state) {
         // Prefer the pack's real table; fall back to the hardcoded ids for anything it doesn't assign (and for packs
         // that ship no block.properties at all).
         com.yumelium.yumelium.shaders.pack.BlockIdMapper mapper = blockIdMapper;
         if (mapper != null) {
-            if (isSoulFire(ctx)) {
-                int soulFireId = mapper.idForPackName("soul_fire"); // 0 if the pack has no such material → no emulation
-                if (soulFireId != 0) {
-                    return soulFireId;
-                }
-            }
             int id = mapper.idFor(state);
             if (id != 0) {
                 return id;

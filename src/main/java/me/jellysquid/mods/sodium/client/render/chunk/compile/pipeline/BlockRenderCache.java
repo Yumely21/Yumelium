@@ -8,6 +8,7 @@ import me.jellysquid.mods.sodium.client.world.cloned.ChunkRenderContext;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.WorldClient;
 import net.minecraft.client.renderer.BlockModelShapes;
+import net.minecraft.client.renderer.BlockRendererDispatcher;
 
 /**
  * Holds important caches and working data structures for a single chunk meshing thread. All objects within
@@ -24,9 +25,11 @@ public class BlockRenderCache {
 
     private final BlockRenderer blockRenderer;
     private final FluidRenderer fluidRenderer;
+    private final CustomBlockRenderer customBlockRenderer;
     private final LightPipelineProvider lightPipelineProvider;
 
     private final BlockModelShapes blockModels;
+    private final BlockRendererDispatcher blockRendererDispatcher;
     private final WorldSlice worldSlice;
 
     public BlockRenderCache(Minecraft client, WorldClient world) {
@@ -39,9 +42,13 @@ public class BlockRenderCache {
 
         this.blockRenderer = new BlockRenderer(colorRegistry, lightPipelineProvider);
         this.fluidRenderer = new FluidRenderer(colorRegistry, lightPipelineProvider);
+        this.customBlockRenderer = new CustomBlockRenderer();
         this.lightPipelineProvider = lightPipelineProvider;
 
-        this.blockModels = client.getBlockRendererDispatcher().getBlockModelShapes();
+        // Kept as a field because it may be a mod's replacement (e.g. CodeChickenLib's CCBlockRendererDispatcher);
+        // CustomBlockRenderer drives it to mesh blocks that render imperatively instead of via baked quads.
+        this.blockRendererDispatcher = client.getBlockRendererDispatcher();
+        this.blockModels = this.blockRendererDispatcher.getBlockModelShapes();
     }
 
     public BlockModelShapes getBlockModels() {
@@ -54,6 +61,14 @@ public class BlockRenderCache {
 
     public FluidRenderer getFluidRenderer() {
         return this.fluidRenderer;
+    }
+
+    public CustomBlockRenderer getCustomBlockRenderer() {
+        return this.customBlockRenderer;
+    }
+
+    public BlockRendererDispatcher getBlockRendererDispatcher() {
+        return this.blockRendererDispatcher;
     }
 
     /**
