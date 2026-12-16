@@ -5,6 +5,7 @@
 Yumelium is a rendering and performance overhaul for Minecraft 1.12.2 running on
 [Cleanroom](https://github.com/CleanroomMC/Cleanroom). It ports the modern CaffeineMC stack — normally exclusive to
 1.16+ — back to 1.12.2:
+This mod can generally be downloaded from GitHub or Modparks.(https://modparks.pitan76.net/)
 
 - **Sodium terrain engine** (based on Embeddium 0.5.8 / Sodium 0.5.8): meshed chunk rendering, occlusion culling,
   translucency sorting, and the full correctness layer for 1.12.2 (`getActualState` connected blocks, metadata
