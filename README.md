@@ -25,10 +25,30 @@ This mod can generally be downloaded from GitHub or Modparks.(https://modparks.p
 ## Requirements
 
 - Minecraft **1.12.2** on **Cleanroom** — built and tested against **0.7.19-alpha** (regular Forge is not supported)
-- **Java 25** (what Cleanroom 0.7.19-alpha runs on; the jar is compiled for Java 25)
+- **Java 25 or newer** — Cleanroom 0.7.19-alpha and this jar are compiled for Java 25. The author runs it on Java 27
+  and recommends a current Java release with JVM arguments that suit it (see [Java setup](#java-setup))
+- **[Fugue](https://github.com/CleanroomMC/Fugue)** and **[Scalar](https://github.com/CleanroomMC/Scalar)** are
+  recommended. Yumelium does not depend on them, but Cleanroom strongly recommends both: without them it warns that
+  the pack may crash and, with its loading screen enabled, waits at that warning for a key press (for up to five
+  minutes)
 - Shader packs are **not** bundled — download e.g.
   [Complementary Shaders](https://www.complementary.dev/) separately and drop it into `shaderpacks/`
 - The Nvidium path additionally needs an NVIDIA GPU with `GL_NV_mesh_shader`
+
+### Java setup
+
+Yumelium runs on Java 25; the author recommends a current Java release and uses these JVM arguments on Java 27:
+
+```
+-XX:+UseZGC -XX:+AlwaysPreTouch --enable-native-access=ALL-UNNAMED --sun-misc-unsafe-memory-access=allow --enable-final-field-mutation=ALL-UNNAMED -XX:+UseStringDeduplication -XX:+PerfDisableSharedMem
+```
+
+- `--enable-final-field-mutation` does not exist on Java 25, which will not start with it — leave that one argument
+  out there.
+- `-XX:+AlwaysPreTouch` makes the JVM touch its whole initial heap (`-Xms`) at start-up, so keep `-Xms` at a size the
+  machine can spare.
+- Cleanroom 0.7.19-alpha's launcher profile declares Java 25 only. To run a newer Java in Prism Launcher, turn on the
+  option that skips the Java compatibility check.
 
 ## Building
 
@@ -54,6 +74,13 @@ Yumelium は Cleanroom 上の Minecraft 1.12.2 向けに、Sodium(Embeddium 0.5.
 Iris 互換のシェーダーパイプライン(Complementary Unbound で開発・検証)、Nvidium 方式のメッシュシェーダー描画、
 Lithium の選別移植をひとつにまとめた描画・軽量化 MOD です。
 
-- 前提: Cleanroom 0.7.19-alpha(このバージョンでビルド・動作確認) / Java 25
+- 前提: Cleanroom 0.7.19-alpha(このバージョンでビルド・動作確認) / Java 25 以上
+- 作者は Java 27 で動かしており、新しい Java をそれに合った起動引数で使うことを推奨しています。使っている引数は、上の
+  [Java setup](#java-setup) にあります。`--enable-final-field-mutation` は Java 25 には無い引数なので、Java 25 では外します。
+  Cleanroom 0.7.19-alpha の起動構成が対応を宣言しているのは Java 25 だけなので、Prism Launcher でそれより新しい Java を
+  使うには、Java の互換性チェックを無効にする必要があります
+- [Fugue](https://github.com/CleanroomMC/Fugue) と [Scalar](https://github.com/CleanroomMC/Scalar) の導入を推奨します。
+  Yumelium はこの 2 つに依存していませんが、Cleanroom が強く推奨しています。入っていないと、Cleanroom が「クラッシュする
+  可能性がある」という警告を出し、読み込み画面が有効な場合はキーを押すまで(最長 5 分)そこで止まります
 - シェーダーパックは同梱していません。Complementary 等を各公式サイトから入手して `shaderpacks/` に入れてください
 - ライセンスは LGPL-3.0、帰属表示は [CREDITS.md](CREDITS.md) を参照
